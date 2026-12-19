@@ -77,9 +77,9 @@ struct InferenceParams {
     /// where the backend supports it, the CPU included), 0 = off, 1 = on.
     /// kv_q8 forces it on. A bench knob (#582); sessions keep auto.
     int flash_attn = -1;
-    bool gqa_prefill = false; // diagnostic CPU grouped prefill, GGUF only
-    bool gqa_decode = false;
-    bool resident_flash_kv = false;               // diagnostic inference and logits only
+    bool gqa_prefill = false;       // diagnostic CPU grouped prefill, GGUF only
+    int gqa_decode = 0;             // 1: strict, 2: benchmark-only tiled FP32 accumulation
+    bool resident_flash_kv = false; // diagnostic inference and logits only
     std::size_t resident_flash_budget_cap_mb = 0; // zero uses the DXGI budget
 
     /// GGUF layers whose weight matmuls run on the d3d12 backend (0 = CPU,

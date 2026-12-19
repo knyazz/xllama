@@ -258,3 +258,49 @@ TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
             CHECK(max_error == 0.0f);
     }
 }
+
+TEST_CASE("Tiled grouped decode matches a double precision reference across masked tiles") {
+    const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+        ggml_init({16 * 1024 * 1024, nullptr, false}), ggml_free);
+    REQUIRE(ctx);
+    constexpr int n = 1031;
+    auto* q = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 128, 1, 32);
+    auto* k = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, 128, n, 8);
+    auto* v = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, 128, n, 8);
+    auto* mask = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, n, 1);
+    auto* bias = static_cast<ggml_fp16_t*>(mask->data);
+    for (int i = 0; i < n; ++i)
+        bias[i] = ggml_fp32_to_fp16(i < 200 || i % 11 == 0 ? -std::numeric_limits<float>::infinity()
+                                                           : -0.125f * (i % 7));
+    for (int i = 0; i < 128 * 32; ++i)
+        ggml_get_data_f32(q)[i] = (i % 37 - 18) / 32.0f;
+    auto* keys = static_cast<ggml_fp16_t*>(k->data);
+    auto* values = static_cast<ggml_fp16_t*>(v->data);
+    for (int i = 0; i < n * 128 * 8; ++i) {
+        keys[i] = ggml_fp32_to_fp16((i % 73 - 36) / 32.0f);
+        values[i] = ggml_fp32_to_fp16((i % 59 - 29) / 32.0f);
+    }
+    const float scale = 1.0f / std::sqrt(128.0f);
+    auto* out = ggml_flash_attn_ext(ctx.get(), q, k, v, mask, scale, 0, 0);
+    ggml_flash_attn_ext_enable_gqa_tiled(out);
+    auto* graph = ggml_new_graph_custom(ctx.get(), 32, false);
+    ggml_build_forward_expand(graph, out);
+    const auto before = ggml_cpu_gqa_decode_count();
+    REQUIRE(ggml_graph_compute_with_ctx(ctx.get(), graph, 6) == GGML_STATUS_SUCCESS);
+    CHECK(ggml_cpu_gqa_decode_count() == before + 1);
+    for (int h = 0; h < 32; ++h) {
+        double sum = 0, expected[128] = {};
+        for (int i = 0; i < n; ++i) {
+            const int pos = (h / 4 * n + i) * 128;
+            double dot = 0;
+            for (int d = 0; d < 128; ++d)
+                dot += ggml_get_data_f32(q)[128 * h + d] * ggml_fp16_to_fp32(keys[pos + d]);
+            const double w = std::exp(dot * scale + ggml_fp16_to_fp32(bias[i]));
+            sum += w;
+            for (int d = 0; d < 128; ++d)
+                expected[d] += w * ggml_fp16_to_fp32(values[pos + d]);
+        }
+        for (int d = 0; d < 128; ++d)
+            CHECK(std::abs(ggml_get_data_f32(out)[128 * h + d] - expected[d] / sum) < 1e-5);
+    }
+}

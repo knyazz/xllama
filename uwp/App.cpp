@@ -27,6 +27,7 @@
 #include "xllama/local_knob.h"
 #include "xllama/d3d12_queue_probe.h"
 #include <winrt/Windows.Foundation.Metadata.h>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -495,6 +496,94 @@ static std::wstring flag_path_if_present(const wchar_t* name) {
     return {};
 }
 
+// Restrict the probe to fixed public test names. Never log paths or file contents.
+static void run_storage_probe() {
+    std::string body;
+    auto record = [&](const std::string& field, int64_t value) {
+        body += field + "=" + std::to_string(value) + "\r\n";
+    };
+    auto probe = [&](const std::string& tag, const std::filesystem::path& root,
+                     const wchar_t* name) {
+        std::error_code ec;
+        const auto info = std::filesystem::space(root, ec);
+        record(tag + ".space_error", ec.value());
+        if (!ec) {
+            record(tag + ".capacity_mib", static_cast<int64_t>(info.capacity >> 20));
+            record(tag + ".available_mib", static_cast<int64_t>(info.available >> 20));
+        }
+        try {
+            const auto folder = StorageFolder::GetFolderFromPathAsync(root.c_str()).get();
+            record(tag + ".folder", 1);
+            const auto file = folder.GetFileAsync(name).get();
+            const auto input = file.OpenReadAsync().get();
+            record(tag + ".winrt_bytes", static_cast<int64_t>(input.Size()));
+        } catch (const winrt::hresult_error& e) {
+            record(tag + ".winrt_error", e.code().value);
+        }
+        CREATEFILE2_EXTENDED_PARAMETERS options{};
+        options.dwSize = sizeof(options);
+        options.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        options.dwFileFlags = FILE_FLAG_OVERLAPPED;
+        const auto path = root / name;
+        HANDLE raw =
+            CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &options);
+        if (raw == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            record(tag + ".open_error", err);
+            return;
+        }
+        winrt::handle file{raw};
+        OVERLAPPED ov{};
+        unsigned char bytes[64]{};
+        DWORD got = 0;
+        const bool immediate = ReadFile(file.get(), bytes, sizeof(bytes), &got, &ov) != FALSE;
+        const DWORD err = immediate ? ERROR_SUCCESS : GetLastError();
+        record(tag + ".read_status", err);
+        if (!immediate && err != ERROR_IO_PENDING)
+            return;
+        if (!GetOverlappedResult(file.get(), &ov, &got, TRUE)) {
+            const DWORD failure = GetLastError();
+            record(tag + ".completion_error", failure);
+            return;
+        }
+        record(tag + ".read_bytes", got);
+        if (!got)
+            return;
+        winrt::handle mapping{
+            CreateFileMappingFromApp(file.get(), nullptr, PAGE_READONLY, 0, nullptr)};
+        if (!mapping) {
+            const DWORD failure = GetLastError();
+            record(tag + ".mapping_error", failure);
+            return;
+        }
+        void* view = MapViewOfFileFromApp(mapping.get(), FILE_MAP_READ, 0, got);
+        if (!view) {
+            const DWORD failure = GetLastError();
+            record(tag + ".view_error", failure);
+            return;
+        }
+        const bool equal = std::memcmp(view, bytes, got) == 0;
+        UnmapViewOfFile(view);
+        record(tag + ".mapping_matches", equal ? 1 : 0);
+    };
+    try {
+        probe("local", ApplicationData::Current().LocalFolder().Path().c_str(), L"manifest.json");
+        probe("dev", L"D:\\DevelopmentFiles", L"xllama-probe.gguf");
+        const auto drives = KnownFolders::RemovableDevices().GetFoldersAsync().get();
+        record("usb.count", drives.Size());
+        for (uint32_t i = 0; i < drives.Size(); ++i) {
+            const auto path = drives.GetAt(i).Path();
+            if (!path.empty())
+                probe("usb." + std::to_string(i), path.c_str(), L"xllama-probe.gguf");
+        }
+    } catch (const winrt::hresult_error& e) {
+        record("probe_error", e.code().value);
+    } catch (...) {
+        record("probe_failed", 1);
+    }
+    ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
+}
+
 // Minimal IFrameworkView: activates the CoreWindow (satisfies the PLM
 // activation watchdog, dismisses the splash) without a swapchain/compositor,
 // so no D3D12 device exists in-process. Same pattern as the UWP DX12 template.
@@ -575,6 +664,12 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             winrt::Windows::ApplicationModel::Core::CoreApplication::Run(winrt::make<HeadlessView>(
                 [hardware] { ::xllama::bridge::run_membw(hardware); }, "membw"));
             return 0; // not reached: CoreApplication::Exit terminates the process
+        }
+        const auto storage_flag = flag_path_if_present(L"storage.flag");
+        if (!storage_flag.empty() && _wremove(storage_flag.c_str()) == 0) {
+            winrt::Windows::ApplicationModel::Core::CoreApplication::Run(
+                winrt::make<HeadlessView>(&run_storage_probe, "storage"));
+            return 0;
         }
         std::wstring diskbw_flag = flag_path_if_present(L"diskbw.flag");
         if (!diskbw_flag.empty()) {

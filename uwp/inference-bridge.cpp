@@ -350,10 +350,14 @@ void main_loop() {
 
     #ifdef XLLAMA_USE_LLAMA
     params.gqa_prefill = ::xllama::read_local_int("bench_gqa_prefill.txt", 0) == 1;
-    params.gqa_decode = ::xllama::read_local_int("bench_gqa_decode.txt", 0) == 1;
+    const int mode = ::xllama::read_local_int("bench_gqa_decode.txt", 0);
+    params.gqa_decode = (mode == 1 || mode == 2) ? mode : 0;
     if (params.gqa_prefill || params.gqa_decode)
         snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "%s%s",
-                 params.gqa_prefill ? "-gqa4" : "", params.gqa_decode ? "-gd4" : "");
+                 params.gqa_prefill ? "-gqa4" : "",
+                 params.gqa_decode == 2 ? "-gd4tile"
+                 : params.gqa_decode    ? "-gd4"
+                                        : "");
     const auto decode_before = ggml_cpu_gqa_decode_count();
     const auto grouped_before = ggml_cpu_gqa_prefill_count();
     const bool attention_profile = ::xllama::read_local_int("bench_attention_profile.txt", 0) == 1;
