@@ -73,8 +73,8 @@ struct SessionParams {
     bool prefix_snapshots = true;
 
     // Independent grouped CPU Flash Attention experiments.
-    int gqa_decode = 0; // 1: strict, 2: tiled FP32
-    bool gqa_prefill = false;
+    int gqa_decode = 0;  // 1: strict, 2: tiled FP32
+    int gqa_prefill = 0; // 1: grouped, 2: AVX2 panel
 
     // Operator opt-in to bounded D3D12-hosted F16 KV for GGUF chat.
     bool resident_flash_kv = false;

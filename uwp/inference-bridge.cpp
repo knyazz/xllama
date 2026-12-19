@@ -349,12 +349,16 @@ void main_loop() {
         host_len += snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-plookup");
 
     #ifdef XLLAMA_USE_LLAMA
-    params.gqa_prefill = ::xllama::read_local_int("bench_gqa_prefill.txt", 0) == 1;
+    params.gqa_prefill = ::xllama::read_local_int_in("bench_gqa_prefill.txt", 0, 1, 4);
     const int mode = ::xllama::read_local_int("bench_gqa_decode.txt", 0);
     params.gqa_decode = (mode == 1 || mode == 2) ? mode : 0;
     if (params.gqa_prefill || params.gqa_decode)
         snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "%s%s",
-                 params.gqa_prefill ? "-gqa4" : "",
+                 params.gqa_prefill == 4   ? "-gqagpu"
+                 : params.gqa_prefill == 3 ? "-gqacheck"
+                 : params.gqa_prefill == 2 ? "-gqapanel"
+                 : params.gqa_prefill      ? "-gqa4"
+                                           : "",
                  params.gqa_decode == 2 ? "-gd4tile"
                  : params.gqa_decode    ? "-gd4"
                                         : "");

@@ -8,9 +8,11 @@
 
     #if defined(_WIN32)
 
+        #include "ggml-cpu.h"
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_broadcast_mul_f32_dxil.h"
         #include "ggml_d3d12_flash_decode_dxil.h"
+        #include "ggml_d3d12_flash_prefill_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
         #include "ggml_d3d12_gpu.h"
         #include "ggml_d3d12_internal.h"
@@ -40,6 +42,9 @@
         #include "ggml_d3d12_rms_norm_mul_f32_dxil.h"
         #include "ggml_d3d12_rope_f32_dxil.h"
         #include "ggml_d3d12_swiglu_f32_dxil.h"
+        #include <cmath>
+        #include <cstring>
+        #include <memory>
 
         #include <algorithm>
         #include <atomic>
@@ -82,6 +87,143 @@ bool stop_after(Gpu& g, D3d12InitStage stage) {
     g.init.error = std::string("init stopped after ") + kD3d12InitStages[g.init.stages - 1] +
                    " (init queue probe)";
     return true;
+}
+
+// Only benchmark modes 3/4 reach this adapter. The CPU owns the KV cache.
+// Reuse a single layer's buffers and keep them alive through fence retirement.
+struct PrefillCommands final : d3d12c::ProbeCommands {
+    static constexpr UINT64 mib = 1ull << 20;
+    static constexpr UINT64 offsets[] = {0, 8 * mib, 16 * mib, 40 * mib, 64 * mib};
+    ComPtr<ID3D12Resource> scratch;
+    unsigned char* mapped = nullptr;
+    unsigned calls = 0;
+    float worst = 0;
+    bool disabled = false;
+
+    bool init(Gpu& g, std::string& err) {
+        const auto limit = app_memory_limit_mb();
+        const auto used = working_set_mb();
+        std::uint64_t budget = 0, usage = 0;
+        if (!limit || !used || used + 268 > limit ||
+            !d3d12c::query_local_video_memory(d3d12c::adapter_by_luid(g.init.luid).Get(), &budget,
+                                              &usage) ||
+            usage >= budget || budget - usage < 268 * mib) {
+            err = "budget";
+            return false;
+        }
+        device = g.device;
+        queue = g.queue;
+        if (!init_queue(&err) || !init_list(&err) || !close_list(err))
+            return false;
+        root = d3d12c::create_backend_root_sig(device.Get(), true, &err, true);
+        if (!root)
+            return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature = root.Get();
+        desc.CS = {kGgmlD3d12FlashPrefillDxil, kGgmlD3d12FlashPrefillDxilSize};
+        if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)))) {
+            err = "pipeline";
+            return false;
+        }
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_CUSTOM;
+        hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
+        hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        scratch = d3d12c::create_buffer_props(
+            device.Get(), 76 * mib, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "prefill", &err);
+        void* ptr = nullptr;
+        if (!scratch || FAILED(scratch->Map(0, nullptr, &ptr)))
+            return false;
+        mapped = static_cast<unsigned char*>(ptr);
+        return true;
+    }
+
+    bool dispatch(ggml_tensor* dst, bool compare, std::string& err) {
+        const auto* q = dst->src[0];
+        const auto* k = dst->src[1];
+        const auto* v = dst->src[2];
+        const auto* mask = dst->src[3];
+        const auto n = static_cast<UINT>(q->ne[1]);
+        const auto keys = static_cast<UINT>(k->ne[1]);
+        if (!mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
+            mask->ne[1] < n || !keys || keys > 12288 || keys % 16 || !n || n > 512 || n % 16 ||
+            !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * 16384u || q->nb[0] != 4 ||
+            k->nb[0] != 2 || v->nb[0] != 2) {
+            err = "layout";
+            return false;
+        }
+        auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
+            auto* out = mapped + offsets[slot];
+            const auto* in = static_cast<const unsigned char*>(x->data);
+            if (x->nb[2] == bytes && x->nb[1] == heads * bytes) {
+                std::memcpy(out, in, rows * heads * bytes);
+            } else {
+                for (UINT r = 0; r < rows; ++r)
+                    for (UINT h = 0; h < heads; ++h)
+                        std::memcpy(out + (r * heads + h) * bytes, in + r * x->nb[1] + h * x->nb[2],
+                                    bytes);
+            }
+        };
+        pack(1, q, n, 32, 512);
+        pack(2, k, keys, 8, 256);
+        pack(3, v, keys, 8, 256);
+        pack(4, mask, n, 1, keys * 2);
+        if (!reset_list(pso.Get(), err))
+            return false;
+        cl->SetComputeRootSignature(root.Get());
+        cl->SetComputeRoot32BitConstant(0, keys, 0);
+        cl->SetComputeRoot32BitConstants(0, 1, dst->op_params, 1);
+        for (UINT i = 0; i < 5; ++i)
+            cl->SetComputeRootUnorderedAccessView(2 + i,
+                                                  scratch->GetGPUVirtualAddress() + offsets[i]);
+        cl->Dispatch(32, n / 16, 1);
+        if (!close_list(err) || !execute(err))
+            return false;
+        const auto* output = reinterpret_cast<const float*>(mapped);
+        auto* cpu = static_cast<float*>(dst->data);
+        for (UINT i = 0; i < n * 4096; ++i) {
+            if (!std::isfinite(output[i]) || (compare && !std::isfinite(cpu[i]))) {
+                err = "nonfinite";
+                return false;
+            }
+            if (compare)
+                worst = std::max(worst, std::abs(output[i] - cpu[i]));
+        }
+        if (!compare)
+            std::memcpy(cpu, output, n * 16384u);
+        ++calls;
+        if (calls == 1 || calls % 36 == 0)
+            log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
+                       " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
+                       " max_abs=" + std::to_string(worst) + "\n");
+        return true;
+    }
+};
+
+bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
+    try {
+        static std::mutex mu;
+        std::lock_guard<std::mutex> guard(mu);
+        static auto release = [](PrefillCommands* cmd) {
+            if (!cmd->pending())
+                delete cmd;
+        };
+        static std::unique_ptr<PrefillCommands, decltype(release)> state(new PrefillCommands,
+                                                                         release);
+        auto* g = ready_gpu.load(std::memory_order_acquire);
+        if (!g || !g->init.ok || g->lifetime.disabled || state->disabled || state->pending())
+            return false;
+        std::string err;
+        if ((!state->mapped && !state->init(*g, err)) || !state->dispatch(dst, compare, err)) {
+            state->disabled = true;
+            log_output("[xllama] gqa_gpu: fallback " + err + "\n");
+            return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool init_gpu(Gpu& g) {
@@ -416,6 +558,8 @@ Gpu& gpu() {
     std::call_once(once, [&g] {
         g.init.ok = init_gpu(g);
         ready_gpu.store(&g, std::memory_order_release);
+        if (g.init.ok)
+            ggml_cpu_set_gqa_offload(prefill_offload);
     });
     return g;
 }

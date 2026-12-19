@@ -568,7 +568,9 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
     }
     apply_gguf_gpu_context(gpu_layers, cparams, outputs_max);
     cparams.xllama_gqa_decode = params.kv_q8 ? 0 : static_cast<uint8_t>(params.gqa_decode);
-    cparams.xllama_gqa_prefill = params.gqa_prefill && !params.kv_q8;
+    cparams.xllama_gqa_prefill = params.kv_q8 || params.gqa_prefill < 1 || params.gqa_prefill > 4
+                                     ? 0
+                                     : static_cast<uint8_t>(params.gqa_prefill);
     // #420: intermediate tensor capture. Off unless both a directory and a
     // spec are given; a bad spec or directory fails the run instead of
     // silently producing an empty capture.

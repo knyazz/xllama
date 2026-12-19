@@ -975,7 +975,13 @@ hold the decode trajectory fixed; their host tag echoes `-greedy`.
 For a single-turn GGUF `bench.flag` run, set `bench_gqa_prefill.txt` to `1`
 before launch. Remove it or write `0` for the control. The `-gqa4` host suffix
 records the request. Check `gqa_prefill_nodes` in the log for actual execution.
-Exclude a zero count from the experimental arm. The independent
+Mode `2` uses AVX2/F16C key packing and 4 by 16 register panels on full
+tiles, with the grouped kernel as fallback. Mode `3` also runs D3D12
+after the CPU and compares every element without replacing the CPU output.
+Mode `4` requests D3D12 directly. Both GPU modes are benchmark-only and
+use a reusable per-layer staging buffer. Check `gqa_gpu` logs for dispatch
+counts, fallback and maximum absolute error before comparing latency.
+A direct GPU dispatch does not increment the CPU node count. The independent
 `bench_gqa_decode.txt` switch enables grouped single-query split-KV decode
 (`-gd4`, `gqa_decode_nodes`) for 512 through 12288 keys. The CPU reads each
 K/V pair for four queries with the original thread partition and FP16
@@ -988,7 +994,7 @@ byte count and FNV-1a checksum. Compare nonempty outputs across runs.
 
 GUI and LAN share two independent LocalState switches for the unadapted
 `qwen3-4b-q4km` GGUF session with CPU F16 KV. Set `gguf-gqa-prefill.txt`
-or `gguf-gqa-decode.txt` to `1` and relaunch. Decode also accepts `2` for
+or `gguf-gqa-decode.txt` to `1` and relaunch. Prefill accepts `2` for the CPU panel. Decode also accepts `2` for
 tiled FP32 accumulation with a distinct saved state identity. Both default off. Remove the
 files and relaunch to revert. The flags participate in session reuse and
 saved state identity. The session log reports actual grouped node counts.
@@ -1702,6 +1708,7 @@ The table below is generated from `shaders/targets.json`
 | `swiglu_f32`        | `ggml_d3d12_swiglu_f32.hlsl`       | `cs_6_4 -denorm preserve`                | `generated/ggml_d3d12_swiglu_f32_dxil.h`        | D3D12 split F32 SWIGLU arithmetic qualification shader                      |
 | `rope_f32`          | `ggml_d3d12_rope_f32.hlsl`         | `cs_6_4 -denorm preserve`                | `generated/ggml_d3d12_rope_f32_dxil.h`          | d3d12 backend ROPE (opt-in, CPU cos/sin table)                              |
 | `flash_decode`      | `ggml_d3d12_flash_decode.hlsl`     | `cs_6_4`                                 | `generated/ggml_d3d12_flash_decode_dxil.h`      | Single-query F16 KV grouped Flash Attention operator candidate (#754)       |
+| `flash_prefill`     | `ggml_d3d12_flash_prefill.hlsl`    | `cs_6_4`                                 | `generated/ggml_d3d12_flash_prefill_dxil.h`     | Experimental 128-wide grouped F16 KV prefill                                |
 | `quantize_q8_0`     | `ggml_d3d12_quantize_q8.hlsl`      | `cs_6_4 -denorm preserve`                | `generated/ggml_d3d12_quantize_q8_0_dxil.h`     | d3d12 backend GPU q8_0 activation quantize (opt-in, ADR 0017)               |
 | `quantize_q8_k`     | `ggml_d3d12_quantize_q8.hlsl`      | `cs_6_4 -D Q8_K=1 -denorm preserve`      | `generated/ggml_d3d12_quantize_q8_k_dxil.h`     | d3d12 backend GPU q8_K activation quantize (opt-in, ADR 0017)               |
 | `mmv_q4_0_c4_t64`   | `ggml_d3d12_mmv_q4_0_c4.hlsl`      | `cs_6_4 -D NUM_THREADS=64`               | `generated/ggml_d3d12_mmv_q4_0_c4_t64_dxil.h`   | d3d12 backend four-column prefill MUL_MAT (opt-in), Q4_0, 64-thread groups  |
