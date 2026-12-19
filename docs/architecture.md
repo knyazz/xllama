@@ -1008,7 +1008,7 @@ Embeddings and reranking stay on their original paths.
 The candidate shares each packed F16 K/V tile across four query heads on
 the 128-wide, 32-query-head, eight-KV-head layout. It accepts a single
 sequence, full 64-position query tiles up to 512 positions, at most 12288
-keys and a shared mask or no mask. Partial prefill tiles, quantized
+keys and a shared mask or no mask. D3D12 modes 3 and 4 also accept partial blocks of 2 to 512 queries with a shared F16 mask and a multiple of 64 keys. The adapter repeats the last query and mask row to fill a 16-row group and only returns real rows. For partial blocks, shadow comparison and fallback use the original CPU kernel. Single queries stay on the decode path. Quantized
 caches, sinks, soft caps, ALiBi and sparse attention use the existing paths.
 The planner reserves per-worker scratch for the larger query tile.
 Compare identical prompts, thread counts, physical batches and generation

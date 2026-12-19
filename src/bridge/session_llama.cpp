@@ -1353,7 +1353,7 @@ class LlamaSession final : public Session {
                  m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
         return std::string(buf) +
-               (m_gqa_prefill == 4   ? " gqa4gpu"
+               (m_gqa_prefill == 4   ? " gqa4gpu-pad16"
                 : m_gqa_prefill == 2 ? " gqa4panel"
                 : m_gqa_prefill      ? " gqa4"
                                      : "") +

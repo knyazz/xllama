@@ -143,6 +143,59 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         return true;
     }
 
+    // The short CPU vector kernel accumulates values in half precision.
+    // In shadow mode also check three independent rows against double precision,
+    // reading the original tensor strides so packing errors are observable.
+    double reference_error = 0;
+    bool check_tail(const ggml_tensor* dst, const float* output, UINT n, UINT keys) {
+        float scale;
+        std::memcpy(&scale, dst->op_params, sizeof(scale));
+        auto row = [](const ggml_tensor* x, UINT r, UINT h) {
+            return static_cast<const unsigned char*>(x->data) + r * x->nb[1] + h * x->nb[2];
+        };
+        std::vector<double> scores(keys);
+        for (UINT sample = 0; sample < 3; ++sample) {
+            const UINT r = sample * (n - 1) / 2;
+            const UINT h = (calls + 13 * sample) % 32;
+            const auto* query = reinterpret_cast<const float*>(row(dst->src[0], r, h));
+            const auto* mask = reinterpret_cast<const ggml_fp16_t*>(row(dst->src[3], r, 0));
+            double maximum = -1e300;
+            float values[128];
+            auto unpack = [&](UINT slot, UINT i) {
+                const auto* src = row(dst->src[slot], i, h / 4);
+                ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(src), values, 128);
+            };
+            for (UINT i = 0; i < keys; ++i) {
+                unpack(1, i);
+                double dot = 0;
+                for (UINT d = 0; d < 128; ++d)
+                    dot += static_cast<double>(query[d]) * values[d];
+                scores[i] = dot * scale + ggml_fp16_to_fp32(mask[i]);
+                maximum = std::max(maximum, scores[i]);
+            }
+            double sum = 0;
+            double result[128]{};
+            for (UINT i = 0; i < keys; ++i) {
+                const double weight = std::exp(scores[i] - maximum);
+                if (weight == 0)
+                    continue;
+                sum += weight;
+                unpack(2, i);
+                for (UINT d = 0; d < 128; ++d)
+                    result[d] += weight * values[d];
+            }
+            if (!(sum > 0))
+                return false;
+            for (UINT d = 0; d < 128; ++d) {
+                const double error = std::abs(result[d] / sum - output[(r * 32 + h) * 128 + d]);
+                if (!std::isfinite(error))
+                    return false;
+                reference_error = std::max(reference_error, error);
+            }
+        }
+        return true;
+    }
+
     bool dispatch(ggml_tensor* dst, bool compare, std::string& err) {
         const auto* q = dst->src[0];
         const auto* k = dst->src[1];
@@ -151,7 +204,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const auto n = static_cast<UINT>(q->ne[1]);
         const auto keys = static_cast<UINT>(k->ne[1]);
         if (!mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
-            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || !n || n > 512 || n % 16 ||
+            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || n < 2 || n > 512 ||
             !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * 16384u || q->nb[0] != 4 ||
             k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
@@ -174,6 +227,17 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         pack(2, k, keys, 8, 256);
         pack(3, v, keys, 8, 256);
         pack(4, mask, n, 1, keys * 2);
+        // Repeat a valid query and its mask to fill the final shader group.
+        // Padded rows never leave scratch and do not enter the KV cache.
+        const UINT padded = (n + 15u) & ~15u;
+        for (UINT r = n; r < padded; ++r) {
+            auto repeat = [&](UINT slot, UINT stride) {
+                auto* base = mapped + offsets[slot];
+                std::memcpy(base + r * stride, base + (n - 1) * stride, stride);
+            };
+            repeat(1, 32 * 512);
+            repeat(4, keys * 2);
+        }
         const auto packed = Clock::now();
         if (!reset_list(pso.Get(), err))
             return false;
@@ -183,7 +247,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         for (UINT i = 0; i < 5; ++i)
             cl->SetComputeRootUnorderedAccessView(2 + i,
                                                   scratch->GetGPUVirtualAddress() + offsets[i]);
-        cl->Dispatch(32, n / 16, 1);
+        cl->Dispatch(32, padded / 16, 1);
         if (!close_list(err) || !execute(err))
             return false;
         const auto completed = Clock::now();
@@ -196,6 +260,10 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             return false;
         }
         if (compare) {
+            if (n % 64 && !check_tail(dst, output, n, keys)) {
+                err = "reference";
+                return false;
+            }
             for (UINT i = 0; i < count; ++i)
                 worst = std::max(worst, std::abs(output[i] - cpu[i]));
         } else {
@@ -213,7 +281,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
-                       "\n");
+                       " reference_abs=" + std::to_string(reference_error) + "\n");
         return true;
     }
 };
