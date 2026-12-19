@@ -333,6 +333,12 @@ but n_ctx is C`), and the message goes back into the prompt box so you can
   back. The LAN API does the same with `DELETE /api/delete`
   ([api-endpoint.md](./api-endpoint.md#model-removal-delete-apidelete)).
 
+- **Режим ответа** — for Qwen3 4B Q4_K_M console chat, choose a mode below **Model** and select **Save**.
+  The two numbers show total reply tokens and the reasoning allowance inside that total.
+  **Быстрый** disables thinking. **Умный**, **Эксперт** and **Исследователь** enable it.
+  Larger totals reserve more context and can leave less room for history.
+  **Вручную** restores your original sliders and template defaults. Existing files without
+  `sampling.qwen_reply_mode` use manual settings. The LAN API keeps its per-request controls.
 - **Sampling** — Temperature, Top-p, Top-k, Repetition penalty, Max new tokens.
   Each of the first four shows the value a reply uses and where it comes from:
   _default_, _model's value_ (the selected model's catalogue entry), or _your

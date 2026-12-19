@@ -73,6 +73,7 @@ xllama::AppSettings MainPageController::CurrentSettings() const {
     #endif
     s.diffuse_seed = m_diffuse_seed;
     s.sampling = m_sampling;
+    s.qwen_reply_mode = m_qwen_reply_mode;
     s.n_predict = m_n_predict;
     s.reasoning_budget = m_reasoning_budget;
     s.dictation_language = m_dictation_language;
@@ -102,6 +103,7 @@ void MainPageController::LoadSettings() {
     #endif
         m_diffuse_seed = s.diffuse_seed;
         m_sampling = s.sampling;
+        m_qwen_reply_mode = s.qwen_reply_mode;
         m_n_predict = s.n_predict;
         m_reasoning_budget = s.reasoning_budget;
         m_dictation_language = s.dictation_language;
@@ -355,6 +357,41 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
         budgetSlider.IsEnabled(
             sender.as<winrt::Windows::UI::Xaml::Controls::ToggleSwitch>().IsOn());
     });
+
+    winrt::Windows::UI::Xaml::Controls::ComboBox replyBox;
+    replyBox.Header(winrt::box_value(L"Режим ответа · всего / рассуждение"));
+    replyBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+    replyBox.FontSize(16);
+    for (const auto& mode : ::xllama::kQwenReplyModes) {
+        std::wstring label(mode.name);
+        if (mode.total) {
+            label += L" · " + std::to_wstring(mode.total) + L" / ";
+            label += mode.reasoning < 0 ? L"выкл." : std::to_wstring(mode.reasoning);
+        }
+        replyBox.Items().Append(winrt::box_value(winrt::hstring(label)));
+    }
+    replyBox.SelectedIndex(m_qwen_reply_mode);
+    auto manual_limits = [nPredSlider, budgetToggle, budgetSlider](bool manual) {
+        const auto visibility = manual ? Visibility::Visible : Visibility::Collapsed;
+        nPredSlider.Visibility(visibility);
+        budgetToggle.Visibility(visibility);
+        budgetSlider.Visibility(visibility);
+    };
+    auto sync_reply = [replyBox, manual_limits, model_keys](int idx) {
+        const bool available =
+            idx >= 0 && idx < static_cast<int>(model_keys.size()) &&
+            ::xllama::qwen_reply_mode(
+                ::xllama::wstring_to_utf8(model_keys[static_cast<size_t>(idx)]), 1);
+        replyBox.Visibility(available ? Visibility::Visible : Visibility::Collapsed);
+        manual_limits(!available || replyBox.SelectedIndex() <= 0);
+    };
+    replyBox.SelectionChanged(
+        [manual_limits](winrt::Windows::Foundation::IInspectable const& sender,
+                        winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&) {
+            auto box = sender.as<winrt::Windows::UI::Xaml::Controls::ComboBox>();
+            manual_limits(box.Visibility() == Visibility::Collapsed || box.SelectedIndex() <= 0);
+        });
+    sync_reply(model_sel);
 
     // --- KV-cache reuse toggle (continuous decoding) ---
     winrt::Windows::UI::Xaml::Controls::ToggleSwitch kvToggle;
@@ -670,12 +707,13 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     #endif
     sync_backend_toggles(model_sel);
     modelBox.SelectionChanged(
-        [sync_backend_toggles, edit, refresh_sampling, model_values,
+        [sync_backend_toggles, sync_reply, edit, refresh_sampling, model_values,
          model_keys](winrt::Windows::Foundation::IInspectable const& sender,
                      winrt::Windows::UI::Xaml::Controls::SelectionChangedEventArgs const&) {
             auto box = sender.as<winrt::Windows::UI::Xaml::Controls::ComboBox>();
             const int idx = box.SelectedIndex();
             sync_backend_toggles(idx);
+            sync_reply(idx);
             // The values the user did not choose follow the newly picked model.
             if (idx >= 0 && idx < static_cast<int>(model_keys.size())) {
                 edit->model = model_values(model_keys[static_cast<size_t>(idx)]);
@@ -864,6 +902,7 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     panel.Orientation(Orientation::Vertical);
     panel.Spacing(12);
     panel.Children().Append(modelBox);
+    panel.Children().Append(replyBox);
     #ifndef XLLAMA_STORE_SKU
     panel.Children().Append(loraStatus);
     #endif
@@ -1061,6 +1100,8 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     // Slider first — model switch may override with a catalogue n_predict
     // (#223). The slider still shows the previous model’s value
     // until Settings is reopened, so a stale read must not clobber the knob.
+    if (replyBox.SelectedIndex() >= 0)
+        self->m_qwen_reply_mode = replyBox.SelectedIndex();
     self->m_n_predict = static_cast<int>(nPredSlider.Value());
     self->m_reasoning_budget = budgetToggle.IsOn() ? static_cast<int>(budgetSlider.Value())
                                                    : ::xllama::kReasoningBudgetOff;

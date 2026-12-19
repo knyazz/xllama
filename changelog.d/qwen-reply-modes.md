@@ -1,0 +1,1 @@
+- **Qwen3 4B chat modes.** Choose one of four reply and reasoning limits in Settings, or return to manual controls.

@@ -45,7 +45,10 @@ MainPageController::BuildPromptPlan(const std::string& user_text) const {
 }
 
 xllama::ChatFormat MainPageController::chat_format() const {
-    return ::xllama::chat_format_for(::xllama::wstring_to_utf8(m_model_filename));
+    const auto model = ::xllama::wstring_to_utf8(m_model_filename);
+    if (const auto* mode = ::xllama::qwen_reply_mode(model, m_qwen_reply_mode))
+        return ::xllama::chat_format_for(model, mode->reasoning >= 0);
+    return ::xllama::chat_format_for(model);
 }
 
 std::string MainPageController::BuildDeltaPrompt(const std::string& user_text) const {
@@ -385,8 +388,14 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const std::vector<::xllama::ChatTurn> plan_turns = plan.turns;
     const std::string system_prompt = m_system_prompt;
     int plan_n_ctx = plan.n_ctx; // replaced by the loaded session's n_ctx in the worker
-    const int reply_setting = m_n_predict;
-    const int budget_setting = m_reasoning_budget; // #680
+    const auto* mode = ::xllama::qwen_reply_mode(model, m_qwen_reply_mode);
+    const int reply_setting = mode ? mode->total : m_n_predict;
+    const int budget_setting = mode ? mode->reasoning : m_reasoning_budget;
+    if (mode)
+        ::xllama::log_output("[xllama] reply mode=" + std::to_string(m_qwen_reply_mode) +
+                             " total=" + std::to_string(reply_setting) +
+                             " reasoning=" + std::to_string(budget_setting) +
+                             " thinking=" + std::to_string(fmt.strip_thinking_content) + "\n");
     // The same layers the LAN API applies (model_sampling.h), resolved here on
     // the UI thread, where the catalogue cache and m_sampling live.
     const ::xllama::ResolvedSampling sampling = ModelSampling(::xllama::utf8_to_wstring(model));

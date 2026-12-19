@@ -1,6 +1,8 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 #include "xllama/app_settings.h"
+#include "xllama/prompt_budget.h"
+#include "xllama/reasoning_control.h"
 
 #include <doctest/doctest.h>
 
@@ -325,4 +327,34 @@ TEST_CASE("app settings: the dictation fields and the reasoning budget are indep
     CHECK(rejected(bad_budget, "sampling.reasoning_budget"));
     CHECK_FALSE(rejected(bad_budget, "dictation_language"));
     CHECK(bad_budget.settings.dictation_language == "en");
+}
+
+TEST_CASE("Qwen reply modes persist independently from manual limits") {
+    const std::string id = "qwen3-4b-q4km";
+    CHECK(parse_app_settings(R"({"sampling":{"n_predict":1024}})").settings.qwen_reply_mode == 0);
+    CHECK_FALSE(xllama::qwen_reply_mode(id, 0));
+    CHECK_FALSE(xllama::qwen_reply_mode(id, -1));
+    CHECK_FALSE(xllama::qwen_reply_mode(id, 5));
+    CHECK_FALSE(xllama::qwen_reply_mode("other", 4));
+    for (const int index : {1, 2, 3, 4}) {
+        AppSettings s;
+        s.qwen_reply_mode = index;
+        s.n_predict = 768;
+        s.reasoning_budget = 128;
+        CHECK(parse_app_settings(format_app_settings(s)).settings == s);
+        const auto* mode = xllama::qwen_reply_mode(id, index);
+        REQUIRE(mode);
+        CHECK(mode->total == (256 << index));
+        CHECK(mode->reasoning == (index == 1 ? -1 : mode->total / 4));
+        const auto fmt = xllama::chat_format_for(id, mode->reasoning >= 0);
+        CHECK(fmt.strip_thinking_content == (index > 1));
+        CHECK(xllama::chat_reasoning_budget(mode->reasoning, id, fmt.strip_thinking_content,
+                                            true) == mode->reasoning);
+        CHECK(xllama::gui_max_tokens(mode->total, 12288) == mode->total);
+        CHECK(xllama::budget_fits(12287 - mode->total, mode->total, 12288));
+        CHECK_FALSE(xllama::budget_fits(12288 - mode->total, mode->total, 12288));
+    }
+    const auto bad = parse_app_settings(R"({"sampling":{"qwen_reply_mode":5}})");
+    CHECK(rejected(bad, "sampling.qwen_reply_mode"));
+    CHECK(bad.settings.qwen_reply_mode == 0);
 }

@@ -26,12 +26,34 @@
 #include "xllama/sampling.h"         // sampling_defaults
 
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace xllama {
+
+// Index zero preserves manual settings. A preset overrides only console chat.
+struct ReplyMode {
+    const wchar_t* name;
+    int total;
+    int reasoning;
+};
+inline constexpr ReplyMode kQwenReplyModes[] = {
+    {L"Вручную", 0, kReasoningBudgetOff},
+    {L"Быстрый", 512, kReasoningBudgetOff},
+    {L"Умный", 1024, 256},
+    {L"Эксперт", 2048, 512},
+    {L"Исследователь", 4096, 1024},
+};
+inline constexpr int kLastReplyMode = static_cast<int>(std::size(kQwenReplyModes)) - 1;
+
+inline const ReplyMode* qwen_reply_mode(std::string_view model, int index) {
+    return model == "qwen3-4b-q4km" && index > 0 && index <= kLastReplyMode
+               ? &kQwenReplyModes[index]
+               : nullptr;
+}
 
 // Ranges the Settings dialog offers and settings.json must respect. The
 // dialog builds its sliders from these, so the two cannot drift.
@@ -71,6 +93,7 @@ struct AppSettings {
     // of no recorded origin. Off: samples rated on the pad only.
     bool train_on_lan_samples = false;
     SamplingOverrides sampling; // the user's own values; unset = the model's
+    int qwen_reply_mode = 0;
     int n_predict = kDefaultNPredict;
     // sampling.reasoning_budget in settings.json (#680): the most tokens a
     // thinking model spends in <think> per chat turn before the app closes the

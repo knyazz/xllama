@@ -147,9 +147,10 @@ bool AppSettings::operator==(const AppSettings& o) const {
            debug_dashboard == o.debug_dashboard && routing == o.routing &&
            gpu_model == o.gpu_model && diffuse_taesd_vae == o.diffuse_taesd_vae &&
            train_on_lan_samples == o.train_on_lan_samples && diffuse_seed == o.diffuse_seed &&
-           sampling == o.sampling && n_predict == o.n_predict &&
-           reasoning_budget == o.reasoning_budget && dictation_language == o.dictation_language &&
-           dictation_model == o.dictation_model && dictation_device == o.dictation_device;
+           sampling == o.sampling && qwen_reply_mode == o.qwen_reply_mode &&
+           n_predict == o.n_predict && reasoning_budget == o.reasoning_budget &&
+           dictation_language == o.dictation_language && dictation_model == o.dictation_model &&
+           dictation_device == o.dictation_device;
 }
 
 AppSettingsLoad parse_app_settings(std::string_view text) {
@@ -186,6 +187,7 @@ AppSettingsLoad parse_app_settings(std::string_view text) {
         r.maybe("top_k", u.top_k, lim::kTopKMin, lim::kTopKMax);
         r.maybe("repetition_penalty", u.repetition_penalty, lim::kRepetitionPenaltyMin,
                 lim::kRepetitionPenaltyMax);
+        r.integer("qwen_reply_mode", s.qwen_reply_mode, 0, kLastReplyMode);
         r.integer("n_predict", s.n_predict, lim::kNPredictMin, lim::kNPredictMax);
         r.integer("reasoning_budget", s.reasoning_budget, kReasoningBudgetOff,
                   lim::kReasoningBudgetMax);
@@ -236,6 +238,7 @@ std::string format_app_settings(const AppSettings& s) {
         sampling["top_k"] = *s.sampling.top_k;
     if (s.sampling.repetition_penalty)
         sampling["repetition_penalty"] = shortest(*s.sampling.repetition_penalty);
+    sampling["qwen_reply_mode"] = s.qwen_reply_mode;
     sampling["n_predict"] = s.n_predict;
     sampling["reasoning_budget"] = s.reasoning_budget;
     root["sampling"] = std::move(sampling);
