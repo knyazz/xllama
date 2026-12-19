@@ -78,7 +78,7 @@ inline void configure_chat_gqa(SessionParams& sp, int prefill, int decode) {
     const bool eligible = sp.backend == Backend::LlamaCpp && sp.model_path == "qwen3-4b-q4km" &&
                           sp.lora_path.empty() && !sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv;
     sp.gqa_prefill = eligible && prefill == 1;
-    sp.gqa_decode = eligible && decode == 1;
+    sp.gqa_decode = eligible && (decode == 1 || decode == 2) ? decode : 0;
 }
 
 // Two parameter sets load the same thing into RAM. Sampling is per generate and

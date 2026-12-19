@@ -27,6 +27,10 @@
 #include "xllama/local_knob.h"
 #include "xllama/d3d12_queue_probe.h"
 #include <winrt/Windows.Foundation.Metadata.h>
+#include <winrt/Windows.Security.Cryptography.h>
+#include <winrt/Windows.Security.Cryptography.Core.h>
+#include <chrono>
+#include <vector>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -566,9 +570,128 @@ static void run_storage_probe() {
         UnmapViewOfFile(view);
         record(tag + ".mapping_matches", equal ? 1 : 0);
     };
+    // Sample one 256 MiB extent per volume. Timings include the OS cache.
+    auto sample = [&](const std::string& tag, const std::filesystem::path& path) {
+        CREATEFILE2_EXTENDED_PARAMETERS options{};
+        options.dwSize = sizeof(options);
+        options.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        options.dwFileFlags = FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS;
+        HANDLE raw =
+            CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &options);
+        if (raw == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            record(tag + ".open_error", err);
+            return;
+        }
+        winrt::handle file{raw};
+        constexpr DWORD slice = 576 * 1024;
+        constexpr DWORD count = 128;
+        std::vector<unsigned char> data(4 * slice);
+        for (DWORD depth : {1u, 4u}) {
+            OVERLAPPED requests[4]{};
+            winrt::handle events[4];
+            for (DWORD i = 0; i < depth; ++i) {
+                events[i] = winrt::handle{CreateEventExW(
+                    nullptr, nullptr, CREATE_EVENT_MANUAL_RESET, EVENT_MODIFY_STATE | SYNCHRONIZE)};
+                if (!events[i]) {
+                    record(tag + ".event_error", 1);
+                    return;
+                }
+                requests[i].hEvent = events[i].get();
+            }
+            const auto start = std::chrono::steady_clock::now();
+            unsigned checksum = 0;
+            for (DWORD batch = 0; batch < count; batch += depth) {
+                DWORD issued = 0;
+                bool ok = true;
+                for (DWORD i = 0; i < depth; ++i) {
+                    auto& ov = requests[i];
+                    ov.Offset = ((batch + i) * 137 % 455) * slice;
+                    DWORD got = 0;
+                    if (!ReadFile(file.get(), data.data() + i * slice, slice, &got, &ov) &&
+                        GetLastError() != ERROR_IO_PENDING) {
+                        ok = false;
+                        break;
+                    }
+                    ++issued;
+                }
+                for (DWORD i = 0; i < issued; ++i) {
+                    DWORD got = 0;
+                    if (!GetOverlappedResult(file.get(), &requests[i], &got, TRUE) || got != slice)
+                        ok = false;
+                    checksum += data[i * slice];
+                }
+                if (!ok) {
+                    record(tag + ".read_error", 1);
+                    return;
+                }
+            }
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            const auto key = tag + ".qd" + std::to_string(depth);
+            record(key + ".us",
+                   std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count());
+            record(key + ".bytes", count * slice);
+            record(key + ".sample_sum", checksum);
+        }
+    };
+    // Hash each logical GGUF split in order, even across volumes. No model allocation.
+    auto verify = [&](int split, uint64_t size) {
+        using namespace winrt::Windows::Security::Cryptography;
+        using namespace winrt::Windows::Security::Cryptography::Core;
+        const auto provider = HashAlgorithmProvider::OpenAlgorithm(HashAlgorithmNames::Sha256());
+        const auto hash = provider.CreateHash();
+        const std::filesystem::path local{ApplicationData::Current().LocalFolder().Path().c_str()};
+        const std::filesystem::path dev{L"D:\\DevelopmentFiles"};
+        std::vector<uint8_t> buffer(1024 * 1024);
+        const auto tag = "q4_split" + std::to_string(split);
+        for (int i = 0; size; ++i) {
+            const auto root = split == 3 && i >= 2 ? dev : local / L"models";
+            const auto path =
+                root / ("q4-s" + std::to_string(split) + "-" + std::to_string(i) + ".bin");
+            HANDLE raw =
+                CreateFile2(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+            if (raw == INVALID_HANDLE_VALUE) {
+                record(tag + ".missing", i);
+                return;
+            }
+            winrt::handle file{raw};
+            constexpr uint64_t extent = 256ull << 20;
+            uint64_t remaining = size < extent ? size : extent;
+            size -= remaining;
+            while (remaining) {
+                const auto n =
+                    static_cast<DWORD>(remaining < buffer.size() ? remaining : buffer.size());
+                DWORD got = 0;
+                if (!ReadFile(file.get(), buffer.data(), n, &got, nullptr) || got != n) {
+                    record(tag + ".read_error", i);
+                    return;
+                }
+                hash.Append(CryptographicBuffer::CreateFromByteArray(
+                    winrt::array_view<const uint8_t>(buffer.data(), buffer.data() + n)));
+                remaining -= got;
+            }
+            DWORD extra = 0;
+            if (!ReadFile(file.get(), buffer.data(), 1, &extra, nullptr) || extra != 0) {
+                record(tag + ".length_error", i);
+                return;
+            }
+        }
+        body += tag + ".sha256=" +
+                winrt::to_string(CryptographicBuffer::EncodeToHexString(hash.GetValueAndReset())) +
+                "\r\n";
+    };
     try {
         probe("local", ApplicationData::Current().LocalFolder().Path().c_str(), L"manifest.json");
         probe("dev", L"D:\\DevelopmentFiles", L"xllama-probe.gguf");
+        sample("q4_local",
+               std::filesystem::path(ApplicationData::Current().LocalFolder().Path().c_str()) /
+                   L"models" / L"q4-s2-0.bin");
+        sample("q4_dev", L"D:\\DevelopmentFiles\\q4-s3-2.bin");
+        if (::xllama::read_local_int("storage-verify.txt", 0) == 1) {
+            verify(1, 10948032ull);
+            verify(2, 27989660224ull);
+            verify(3, 4897230240ull);
+        }
         const auto drives = KnownFolders::RemovableDevices().GetFoldersAsync().get();
         record("usb.count", drives.Size());
         for (uint32_t i = 0; i < drives.Size(); ++i) {

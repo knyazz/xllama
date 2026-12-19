@@ -151,7 +151,8 @@ class LlamaSession final : public Session {
 
     std::string m_model_path;     // the .gguf the session loaded, for the memory dry run
     llama_model_params m_mparams; // as loaded (GPU placement included)
-    bool m_gqa_prefill, m_gqa_decode;
+    bool m_gqa_prefill;
+    int m_gqa_decode;
     bool m_resident_flash_kv = false;
     bool m_context_has_resident_flash_kv = false;
     bool m_kv_q8 = false;           // #171: q8_0 KV + forced flash attention
@@ -176,7 +177,7 @@ class LlamaSession final : public Session {
                           int n_ctx, int n_threads, int n_batch, int n_ubatch, bool kv_q8,
                           bool prompt_lookup, bool prefix_snapshots, int gpu_layers,
                           std::string model_path, const llama_model_params& mparams, bool rerank,
-                          bool resident_flash_kv, bool gqa_prefill, bool gqa_decode)
+                          bool resident_flash_kv, bool gqa_prefill, int gqa_decode)
         : m_model(std::move(model)), m_adapter(std::move(adapter)), m_lora_scale(lora_scale),
           m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch), m_n_ubatch(n_ubatch),
           m_model_path(std::move(model_path)), m_mparams(mparams), m_gqa_prefill(gqa_prefill),
@@ -245,7 +246,7 @@ class LlamaSession final : public Session {
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
             if (!for_embedding && !m_rerank && !m_kv_q8 && !m_resident_flash_kv) {
                 cparams.xllama_gqa_prefill = m_gqa_prefill;
-                cparams.xllama_gqa_decode = m_gqa_decode;
+                cparams.xllama_gqa_decode = static_cast<uint8_t>(m_gqa_decode);
             }
             if (m_resident_flash_kv && !for_embedding) {
                 cparams.offload_kqv = true;
@@ -1351,7 +1352,10 @@ class LlamaSession final : public Session {
         snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
                  m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
-        return std::string(buf) + (m_gqa_prefill ? " gqa4" : "") + (m_gqa_decode ? " gd4" : "") +
+        return std::string(buf) + (m_gqa_prefill ? " gqa4" : "") +
+               (m_gqa_decode == 2 ? " gd4tile"
+                : m_gqa_decode    ? " gd4"
+                                  : "") +
                (m_context_has_resident_flash_kv ? " resident_flash_kv=1" : "");
     }
 
@@ -1656,7 +1660,7 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
     if (!sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv) {
         plan.chat_cparams.xllama_gqa_prefill = sp.gqa_prefill;
-        plan.chat_cparams.xllama_gqa_decode = sp.gqa_decode;
+        plan.chat_cparams.xllama_gqa_decode = static_cast<uint8_t>(sp.gqa_decode);
     }
     plan.chat_cparams.offload_kqv |=
         sp.resident_flash_kv && !sp.rerank && sp.lora_path.empty() && plan.gpu_layers > 0 &&
