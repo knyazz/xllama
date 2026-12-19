@@ -42,6 +42,7 @@
         #include "ggml_d3d12_rms_norm_mul_f32_dxil.h"
         #include "ggml_d3d12_rope_f32_dxil.h"
         #include "ggml_d3d12_swiglu_f32_dxil.h"
+        #include "xllama/prefill_finite.h"
         #include <chrono>
         #include <cmath>
         #include <cstring>
@@ -90,7 +91,7 @@ bool stop_after(Gpu& g, D3d12InitStage stage) {
     return true;
 }
 
-// Only benchmark modes 3/4 reach this adapter. The CPU owns the KV cache.
+// Mode 3 compares in benchmarks. Mode 4 also serves opt-in chat. The CPU owns the KV cache.
 // Reuse a single layer's buffers and keep them alive through fence retirement.
 struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 mib = 1ull << 20;
@@ -188,16 +189,18 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const auto completed = Clock::now();
         const auto* output = reinterpret_cast<const float*>(mapped);
         auto* cpu = static_cast<float*>(dst->data);
-        for (UINT i = 0; i < n * 4096; ++i) {
-            if (!std::isfinite(output[i]) || (compare && !std::isfinite(cpu[i]))) {
-                err = "nonfinite";
-                return false;
-            }
-            if (compare)
-                worst = std::max(worst, std::abs(output[i] - cpu[i]));
+        const UINT count = n * 4096;
+        if (!xllama::prefill_finite(output, count) ||
+            (compare && !xllama::prefill_finite(cpu, count))) {
+            err = "nonfinite";
+            return false;
         }
-        if (!compare)
+        if (compare) {
+            for (UINT i = 0; i < count; ++i)
+                worst = std::max(worst, std::abs(output[i] - cpu[i]));
+        } else {
             std::memcpy(cpu, output, n * 16384u);
+        }
         pack_time += packed - started;
         submit_time += completed - packed;
         output_time += Clock::now() - completed;
@@ -230,7 +233,7 @@ bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
             return false;
         std::string err;
         if ((!state->mapped && !state->init(*g, err)) || !state->dispatch(dst, compare, err)) {
-            state->disabled = true;
+            state->disabled = err != "layout";
             log_output("[xllama] gqa_gpu: fallback " + err + "\n");
             return false;
         }

@@ -970,7 +970,7 @@ prefill experiment and actual dispatch counts alongside the dump. These knobs
 do not change chat routing. Operator benches can use `bench_greedy.txt=1` to
 hold the decode trajectory fixed; their host tag echoes `-greedy`.
 
-### Grouped CPU prefill experiment
+### Grouped attention experiment
 
 For a single-turn GGUF `bench.flag` run, set `bench_gqa_prefill.txt` to `1`
 before launch. Remove it or write `0` for the control. The `-gqa4` host suffix
@@ -978,10 +978,10 @@ records the request. Check `gqa_prefill_nodes` in the log for actual execution.
 Mode `2` uses AVX2/F16C key packing and 4 by 16 register panels on full
 tiles, with the grouped kernel as fallback. Mode `3` also runs D3D12
 after the CPU and compares every element without replacing the CPU output.
-Mode `4` requests D3D12 directly. Both GPU modes are benchmark-only and
+Mode `4` requests D3D12 directly. Only comparison mode is benchmark-only. Both modes
 use a reusable per-layer staging buffer. Each group handles 16 queries
 and processes 64 keys per iteration. Other key lengths fall back when
-the final tile would be partial. Cumulative wall times separate CPU packing,
+the final tile would be partial. Layout fallback affects only that dispatch. Cumulative wall times separate CPU packing,
 command recording through fence completion and output validation or copy.
 The middle interval includes queue waits and is not a GPU timestamp. Check `gqa_gpu` logs for dispatch
 counts, fallback and maximum absolute error before comparing latency.
@@ -998,7 +998,8 @@ byte count and FNV-1a checksum. Compare nonempty outputs across runs.
 
 GUI and LAN share two independent LocalState switches for the unadapted
 `qwen3-4b-q4km` GGUF session with CPU F16 KV. Set `gguf-gqa-prefill.txt`
-or `gguf-gqa-decode.txt` to `1` and relaunch. Prefill accepts `2` for the CPU panel. Decode also accepts `2` for
+or `gguf-gqa-decode.txt` to `1` and relaunch. Prefill accepts `2` for the CPU panel
+and `4` for direct D3D12 with CPU fallback. Check `gqa_gpu` for actual GPU use. Decode also accepts `2` for
 tiled FP32 accumulation with a distinct saved state identity. Both default off. Remove the
 files and relaunch to revert. The flags participate in session reuse and
 saved state identity. The session log reports actual grouped node counts.

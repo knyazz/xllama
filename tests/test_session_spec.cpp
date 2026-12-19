@@ -276,9 +276,15 @@ TEST_CASE("Grouped chat attention is opt-in and changes session identity") {
     xllama::configure_chat_gqa(sp, 2, 2);
     CHECK(sp.gqa_prefill == 2);
     CHECK_FALSE(same_load(sp, grouped));
+    const auto panel = sp;
+    xllama::configure_chat_gqa(sp, 4, 2);
+    CHECK(sp.gqa_prefill == 4);
+    CHECK(sp.gqa_decode == 2);
+    CHECK_FALSE(same_load(sp, panel));
+    CHECK_FALSE(same_load(sp, grouped));
     xllama::configure_chat_gqa(sp, 3, -1);
     CHECK(same_load(base, sp));
-    xllama::configure_chat_gqa(sp, 4, -1);
+    xllama::configure_chat_gqa(sp, 5, -1);
     CHECK(same_load(base, sp));
     for (int i = 0; i < 6; ++i) {
         sp = base;
@@ -302,7 +308,7 @@ TEST_CASE("Grouped chat attention is opt-in and changes session identity") {
             sp.backend = xllama::Backend::Auto;
             break;
         }
-        xllama::configure_chat_gqa(sp, 1, 2);
+        xllama::configure_chat_gqa(sp, 4, 2);
         CHECK_FALSE(sp.gqa_prefill);
         CHECK_FALSE(sp.gqa_decode);
     }

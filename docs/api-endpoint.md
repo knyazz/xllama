@@ -1079,6 +1079,9 @@ ran out of tokens while reasoning; with fewer, the answer itself was cut off.
 
 **Prefix reuse for clients.** Every request is a full prompt; the session keeps
 the longest token prefix it shares with its resident KV and prefills the rest.
+The [grouped attention experiment](architecture.md#grouped-attention-experiment)
+uses the same local prefill and decode settings for chat and LAN. Switching
+modes changes the saved state identity.
 A client that sends the history unchanged (append-only: the previous request,
 the assistant reply, the new turn) pays only for the new turn and the reply's
 re-rendered tail. Text the client does not echo byte for byte costs one

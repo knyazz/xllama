@@ -3,6 +3,7 @@
 
 #include "ggml-cpu.h"
 #include "ggml.h"
+#include "xllama/prefill_finite.h"
 #include <algorithm>
 #include <cmath>
 #include <doctest/doctest.h>
@@ -306,5 +307,19 @@ TEST_CASE("Tiled grouped decode matches a double precision reference across mask
         }
         for (int d = 0; d < 128; ++d)
             CHECK(std::abs(ggml_get_data_f32(out)[128 * h + d] - expected[d] / sum) < 1e-5);
+    }
+}
+
+TEST_CASE("Prefill validates every output lane and the unaligned tail") {
+    using Limits = std::numeric_limits<float>;
+    alignas(16) float values[12] = {0, Limits::max(), Limits::lowest(), Limits::denorm_min()};
+    CHECK(xllama::prefill_finite(values + 1, 11));
+    for (int i = 1; i < 12; ++i) {
+        for (float invalid : {Limits::infinity(), -Limits::infinity(), Limits::quiet_NaN()}) {
+            values[i] = invalid;
+            CHECK_FALSE(xllama::prefill_finite(values + 1, 11));
+            CHECK(xllama::prefill_finite(values + 1, i - 1));
+        }
+        values[i] = 0;
     }
 }
