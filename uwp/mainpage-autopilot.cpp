@@ -1045,6 +1045,8 @@ void MainPageController::ApRun(std::vector<ApAction> actions, std::chrono::secon
                     ShowSettings();
                 else if (pane == "history")
                     ShowHistory();
+                else if (pane == "russian")
+                    ShowRussianKeyboard();
     #ifndef XLLAMA_STORE_SKU
                 else
                     ShowImageDialog();

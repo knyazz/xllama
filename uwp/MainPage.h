@@ -75,6 +75,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // preselected (model_recommendation.h). Download selects it; Later leaves
     // the app without a model.
     winrt::fire_and_forget ShowModelChoiceAsync();
+    winrt::fire_and_forget ShowRussianKeyboard();
     // UI thread: no chat model chosen yet. Run opens the model choice.
     void ShowNoModelStatus();
     // One parsed autopilot action and the rules a script must satisfy live in
@@ -291,6 +292,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     winrt::Windows::UI::Xaml::Controls::TextBlock m_statusText{nullptr};
     winrt::Windows::UI::Xaml::Controls::ProgressBar m_loadingBar{nullptr};
     winrt::Windows::UI::Xaml::Controls::ScrollViewer m_outputScroll{nullptr};
+    winrt::Windows::UI::Xaml::Controls::Button m_russianButton{nullptr};
     winrt::Windows::UI::Xaml::Controls::TextBox m_promptInput{nullptr};
     winrt::Windows::UI::Xaml::Controls::RichTextBlock m_outputBody{nullptr};
     winrt::Windows::UI::Xaml::Documents::Paragraph m_currentParagraph{nullptr};

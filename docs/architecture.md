@@ -1381,6 +1381,7 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 | `test_asr.cpp`                     | `asr.h` languages, request check, prompt, hint, token cut, fallback rules; real run with `XLLAMA_TEST_ASR_MODEL` (hint window, runaway fallback)                      |
 | `test_audio_pcm.cpp`               | `audio_pcm.h` WAV formats and malformed input, resample pass/stop band, energy check, trim, WAV round trip, 30 s cap                                                  |
 | `test_mic_select.cpp`              | `mic_select.h` default, pinned, missing pinned and empty device list                                                                                                  |
+| `test_russian_keyboard.cpp`        | `russian_keyboard.h`: Cyrillic key coverage, case and UTF-16 backspace                                                                                                |
 | `test_dictation.cpp`               | `dictation.h`: setup state, model choice and label, caret insertion and spacing, outcomes, consent and open-failure lines, clip names                                 |
 | `test_latency_stats.cpp`           | `latency_stats.h` ITL samples (first token excluded) and nearest-rank p50/p95/p99                                                                                     |
 | `test_local_knob.cpp`              | `local_knob.h` LocalState file read/write, CRLF/trim normalisation, strict integer knobs, receipt and marker order                                                    |

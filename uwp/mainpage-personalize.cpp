@@ -413,6 +413,7 @@ void MainPageController::SetReadyStatus() {
 
 void MainPageController::SetTrainInputLocked(bool locked) {
     m_promptInput.IsEnabled(!locked);
+    m_russianButton.IsEnabled(!locked);
     m_promptInput.PlaceholderText(locked ? L"Training in progress: chat is back when it finishes"
                                          : kPromptPlaceholder);
     // The feedback buttons read m_train_running when they are built.

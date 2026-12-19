@@ -52,6 +52,12 @@ sell models or apps.
 
 ## Chat
 
+For Russian input, select **РУ** next to the chat prompt. Use the D-pad and **A**
+to type, **АБВ / абв** to switch case, **Пробел** for a space and **⌫** to
+erase the last character. The keyboard appends to your existing draft.
+**Готово** returns the edited text to the prompt without sending it.
+**Отмена** or **B** discards the edits. Select **Run** to send.
+
 Type with the on-screen keyboard (or a USB keyboard) and send. When the pad
 moves focus into a text field (the prompt or a dialog field), the caret starts
 at the end of its text, so what you type is appended.

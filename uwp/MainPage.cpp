@@ -5,6 +5,7 @@
 
     #include "mainpage-internal.h"
     #include "xllama/catalogue.h"
+    #include "xllama/russian_keyboard.h"
 
 namespace xllama {
 
@@ -199,7 +200,23 @@ void MainPageController::BuildUI() {
     m_currentParagraph = winrt::Windows::UI::Xaml::Documents::Paragraph();
     m_outputBody.Blocks().Append(m_currentParagraph);
 
-    bodyStack.Children().Append(m_promptInput);
+    Grid promptRow;
+    ColumnDefinition inputColumn;
+    inputColumn.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    ColumnDefinition keyboardColumn;
+    keyboardColumn.Width(GridLengthHelper::Auto());
+    promptRow.ColumnDefinitions().Append(inputColumn);
+    promptRow.ColumnDefinitions().Append(keyboardColumn);
+    promptRow.Children().Append(m_promptInput);
+    m_russianButton = Button();
+    m_russianButton.Content(winrt::box_value(L"РУ"));
+    m_russianButton.Margin(ThicknessHelper::FromLengths(12, 0, 0, 0));
+    m_russianButton.VerticalAlignment(VerticalAlignment::Top);
+    winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(m_russianButton,
+                                                                        L"Русская клавиатура");
+    Grid::SetColumn(m_russianButton, 1);
+    promptRow.Children().Append(m_russianButton);
+    bodyStack.Children().Append(promptRow);
     bodyStack.Children().Append(m_outputBody);
     m_outputScroll.Content(bodyStack);
 
@@ -315,6 +332,110 @@ void MainPageController::BuildUI() {
     m_root.RequestedTheme(ElementTheme::Dark);
 }
 
+// Keep the system keyboard on the TextBox. A separate, non-editable
+// preview lets the pad navigate keys without invoking the system IME.
+winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
+    auto self = shared_from_this();
+    if (m_pane_open.load() || m_settings_loading || !m_promptInput.IsEnabled())
+        co_return;
+
+    const auto original = m_promptInput.Text();
+    auto draft = std::make_shared<std::wstring>(original.c_str());
+    StackPanel panel;
+    panel.Spacing(4);
+    TextBlock preview;
+    preview.FontSize(18);
+    preview.TextWrapping(TextWrapping::Wrap);
+    preview.Height(52);
+    panel.Children().Append(preview);
+    auto refresh = [draft, preview]() {
+        auto start = draft->size() > 19 ? draft->size() - 19 : 0;
+        if (start && (*draft)[start] >= 0xdc00 && (*draft)[start] <= 0xdfff)
+            ++start;
+        auto tail = draft->substr(start);
+        std::replace(tail.begin(), tail.end(), L'\n', L'↵');
+        std::replace(tail.begin(), tail.end(), L'\r', L'↵');
+        preview.Text((start ? L"…" : L"") + tail + L"▏");
+    };
+    refresh();
+    auto row = [panel]() {
+        StackPanel line;
+        line.Orientation(Orientation::Horizontal);
+        line.HorizontalAlignment(HorizontalAlignment::Center);
+        line.Spacing(3);
+        panel.Children().Append(line);
+        return line;
+    };
+    auto button = [](StackPanel const& line, std::wstring const& label, double width) {
+        Button key;
+        key.MinWidth(0);
+        key.Width(width);
+        key.Height(38);
+        key.Padding(ThicknessHelper::FromLengths(0, 0, 0, 0));
+        key.FontSize(18);
+        key.Content(winrt::box_value(winrt::hstring(label)));
+        line.Children().Append(key);
+        return key;
+    };
+    auto upper = std::make_shared<bool>(false);
+    std::vector<std::pair<Button, wchar_t>> letters;
+    auto add_keys = [&](std::wstring_view chars, bool alphabet) {
+        auto line = row();
+        for (auto ch : chars) {
+            auto key = button(line, std::wstring(1, ch), 32);
+            if (alphabet)
+                letters.emplace_back(key, ch);
+            key.Click([draft, refresh, upper, alphabet, ch](auto const&, auto const&) {
+                *draft += alphabet && *upper ? russian_upper(ch) : ch;
+                refresh();
+            });
+        }
+    };
+    for (auto chars : russian_rows)
+        add_keys(chars, true);
+    add_keys(L"0123456789-:", false);
+    auto controls = row();
+    auto shift = button(controls, L"АБВ", 60);
+    shift.Click([upper, letters](IInspectable const& sender, RoutedEventArgs const&) {
+        *upper = !*upper;
+        sender.as<Button>().Content(winrt::box_value(*upper ? L"абв" : L"АБВ"));
+        for (auto const& [key, ch] : letters)
+            key.Content(
+                winrt::box_value(winrt::hstring(std::wstring(1, *upper ? russian_upper(ch) : ch))));
+    });
+    for (wchar_t ch : std::wstring_view(L",. ?!")) {
+        auto key =
+            button(controls, ch == L' ' ? L"Пробел" : std::wstring(1, ch), ch == L' ' ? 123 : 32);
+        key.Click([draft, refresh, ch](auto const&, auto const&) {
+            *draft += ch;
+            refresh();
+        });
+    }
+    auto erase = button(controls, L"⌫", 58);
+    winrt::Windows::UI::Xaml::Automation::AutomationProperties::SetName(erase, L"Удалить символ");
+    erase.Click([draft, refresh](auto const&, auto const&) {
+        prompt_backspace(*draft);
+        refresh();
+    });
+
+    ContentDialog dialog;
+    dialog.Title(winrt::box_value(L"Русская клавиатура"));
+    dialog.Content(panel);
+    dialog.PrimaryButtonText(L"Готово");
+    dialog.CloseButtonText(L"Отмена");
+    dialog.XamlRoot(m_root.XamlRoot());
+    ApTrackDialog(dialog);
+    try {
+        if (co_await dialog.ShowAsync() == ContentDialogResult::Primary &&
+            self->m_promptInput.Text() == original) {
+            self->m_promptInput.Text(*draft);
+            self->m_promptInput.Select(static_cast<int32_t>(draft->size()), 0);
+        }
+    } catch (winrt::hresult_error const&) {
+        self->SetStatus(L"Не удалось открыть клавиатуру", StatusKind::Error);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Constructor
 // ---------------------------------------------------------------------------
@@ -329,6 +450,10 @@ MainPageController::MainPageController() {
 
 void MainPageController::Init() {
     auto self = weak_from_this();
+    m_russianButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
+        if (auto s = self.lock())
+            s->ShowRussianKeyboard();
+    });
     m_runButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = self.lock()) {
             if (s->m_model_filename.empty()) {

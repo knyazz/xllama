@@ -1,0 +1,1 @@
+- **Type Russian chat prompts with the controller.** The **РУ** button opens a Cyrillic keyboard without changing the console language.
