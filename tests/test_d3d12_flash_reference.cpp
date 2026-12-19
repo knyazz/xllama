@@ -175,3 +175,77 @@ TEST_CASE("d3d12 flash decode maps the catalogue's grouped query heads to interl
     }
     CHECK(actual[(query_heads - 1) * width] - actual[0] > 0.5f);
 }
+
+TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
+    struct Shape {
+        int queries;
+        int keys;
+        int mask_heads;
+        int threads;
+        bool eligible;
+    };
+    constexpr int width = 128;
+    constexpr int heads = 32;
+    constexpr int kv = 8;
+    for (const Shape shape :
+         {Shape{64, 83, 1, 1, true}, Shape{128, 157, 1, 6, true}, Shape{64, 83, 0, 3, true},
+          Shape{65, 83, 1, 3, false}, Shape{64, 83, 2, 2, false}, Shape{1, 512, 1, 2, false}}) {
+        const int queries = shape.queries;
+        const int keys = shape.keys;
+        const int mask_heads = shape.mask_heads;
+        const int threads = shape.threads;
+        const bool eligible = shape.eligible;
+        CAPTURE(queries);
+        CAPTURE(keys);
+        CAPTURE(mask_heads);
+        const std::unique_ptr<ggml_context, decltype(&ggml_free)> ctx(
+            ggml_init({16 * 1024 * 1024, nullptr, false}), ggml_free);
+        REQUIRE(ctx);
+        auto* q = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, width, heads, queries);
+        for (int i = 0; i < width * heads * queries; ++i)
+            ggml_get_data_f32(q)[i] = ((i * 13) % 97 - 48) / 64.0f;
+        q = ggml_permute(ctx.get(), q, 0, 2, 1, 3);
+        auto cache = [&](int step) {
+            auto* t = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, width, kv, keys);
+            auto* data = static_cast<ggml_fp16_t*>(ggml_get_data(t));
+            for (int i = 0; i < width * kv * keys; ++i)
+                data[i] = ggml_fp32_to_fp16(((i * step) % 101 - 50) / 64.0f);
+            return ggml_permute(ctx.get(), t, 0, 2, 1, 3);
+        };
+        auto* k = cache(7);
+        auto* v = cache(19);
+        ggml_tensor* mask = nullptr;
+        if (mask_heads) {
+            mask = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F16, keys, queries, mask_heads);
+            auto* data = static_cast<ggml_fp16_t*>(ggml_get_data(mask));
+            for (int i = 0; i < queries * mask_heads; ++i) {
+                for (int j = 0; j < keys; ++j) {
+                    const bool hide = (queries > 1 && i == 0) || j > keys - queries + i % queries;
+                    data[i * keys + j] = ggml_fp32_to_fp16(
+                        hide ? -std::numeric_limits<float>::infinity() : -0.01f * (j % 9));
+                }
+            }
+        }
+        auto* control =
+            ggml_flash_attn_ext(ctx.get(), q, k, v, mask, 1.0f / std::sqrt(128.0f), 0, 0);
+        auto* candidate =
+            ggml_flash_attn_ext(ctx.get(), q, k, v, mask, 1.0f / std::sqrt(128.0f), 0, 0);
+        ggml_flash_attn_ext_enable_gqa_prefill(candidate);
+        auto* graph = ggml_new_graph_custom(ctx.get(), 32, false);
+        ggml_build_forward_expand(graph, control);
+        ggml_build_forward_expand(graph, candidate);
+        const auto before = ggml_cpu_gqa_prefill_count();
+        REQUIRE(ggml_graph_compute_with_ctx(ctx.get(), graph, threads) == GGML_STATUS_SUCCESS);
+        CHECK(ggml_cpu_gqa_prefill_count() - before == (eligible ? 1u : 0u));
+        const auto* expected = ggml_get_data_f32(control);
+        const auto* actual = ggml_get_data_f32(candidate);
+        float max_error = 0;
+        for (int i = 0; i < width * heads * queries; ++i) {
+            const float error = std::abs(actual[i] - expected[i]);
+            if (!std::isfinite(error))
+                FAIL("non-finite attention result");
+            max_error = std::max(max_error, error);
+        }
+        CHECK(max_error < 1e-5f);
+    }
+}

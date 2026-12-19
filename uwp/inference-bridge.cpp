@@ -20,6 +20,7 @@
 #include "xllama/gpustep.h"
 #ifdef XLLAMA_USE_LLAMA
     #include "ggml-backend.h"
+    #include "ggml-cpu.h"
     #include "xllama/d3d12_fault_probe.h"
     #include "xllama/d3d12_queue_probe.h"
     #include "xllama/ggml_d3d12.h"
@@ -345,15 +346,23 @@ void main_loop() {
     if (bench_greedy)
         host_len += snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-greedy");
     if (bench_prompt_lookup != 0)
-        snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-plookup");
+        host_len += snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-plookup");
 
     #ifdef XLLAMA_USE_LLAMA
+    params.gqa_prefill = ::xllama::read_local_int("bench_gqa_prefill.txt", 0) == 1;
+    if (params.gqa_prefill)
+        snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-gqa4");
+    const auto grouped_before = ggml_cpu_gqa_prefill_count();
     const bool attention_profile = ::xllama::read_local_int("bench_attention_profile.txt", 0) == 1;
     ggml_backend_set_attention_profile(attention_profile);
     #endif
     InferenceResult res = ::xllama::run_inference(params);
     #ifdef XLLAMA_USE_LLAMA
     ggml_backend_set_attention_profile(false);
+    if (params.gqa_prefill) {
+        const auto nodes = ggml_cpu_gqa_prefill_count() - grouped_before;
+        log_output("[xllama] bench: gqa_prefill_nodes=" + std::to_string(nodes) + "\n");
+    }
     #endif
     if (params.prompt_lookup) {
         char spec_buf[192];

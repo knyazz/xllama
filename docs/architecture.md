@@ -970,6 +970,23 @@ prefill experiment and actual dispatch counts alongside the dump. These knobs
 do not change chat routing. Operator benches can use `bench_greedy.txt=1` to
 hold the decode trajectory fixed; their host tag echoes `-greedy`.
 
+### Grouped CPU prefill experiment
+
+For a single-turn GGUF `bench.flag` run, set `bench_gqa_prefill.txt` to `1`
+before launch. Remove it or write `0` for the control. The `-gqa4` host suffix
+records the request. Check `gqa_prefill_nodes` in the log for actual execution.
+Exclude a zero count from the experimental arm. GUI and LAN sessions keep
+the default CPU kernels.
+
+The candidate shares each packed F16 K/V tile across four query heads on
+the 128-wide, 32-query-head, eight-KV-head layout. It accepts a single
+sequence, full 64-position query tiles up to 512 positions, at most 12288
+keys and a shared mask or no mask. Decode, partial query tiles, quantized
+caches, sinks, soft caps, ALiBi and sparse attention use the existing paths.
+The planner reserves per-worker scratch for the larger query tile.
+Compare identical prompts, thread counts, physical batches and generation
+limits, then check numerical agreement separately from latency.
+
 ### Mandatory Linux CPU numerical smoke
 
 The required Linux job generates a first-party synthetic one-layer Llama GGUF at test time with `scripts/cpu-smoke-fixture.py`, which owns the seed, the shape and the expected SHA-256, and uses the GGUF writer of the checked-out llama.cpp pin. It needs no model download and nothing is cached. Run the same gate after building the test preset:
