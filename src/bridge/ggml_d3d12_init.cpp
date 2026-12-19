@@ -42,6 +42,7 @@
         #include "ggml_d3d12_rms_norm_mul_f32_dxil.h"
         #include "ggml_d3d12_rope_f32_dxil.h"
         #include "ggml_d3d12_swiglu_f32_dxil.h"
+        #include <chrono>
         #include <cmath>
         #include <cstring>
         #include <memory>
@@ -98,6 +99,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     unsigned char* mapped = nullptr;
     unsigned calls = 0;
     float worst = 0;
+    using Clock = std::chrono::steady_clock;
+    Clock::duration pack_time{}, submit_time{}, output_time{};
     bool disabled = false;
 
     bool init(Gpu& g, std::string& err) {
@@ -147,12 +150,13 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const auto n = static_cast<UINT>(q->ne[1]);
         const auto keys = static_cast<UINT>(k->ne[1]);
         if (!mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
-            mask->ne[1] < n || !keys || keys > 12288 || keys % 16 || !n || n > 512 || n % 16 ||
+            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || !n || n > 512 || n % 16 ||
             !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * 16384u || q->nb[0] != 4 ||
             k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
         }
+        const auto started = Clock::now();
         auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
             auto* out = mapped + offsets[slot];
             const auto* in = static_cast<const unsigned char*>(x->data);
@@ -169,6 +173,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         pack(2, k, keys, 8, 256);
         pack(3, v, keys, 8, 256);
         pack(4, mask, n, 1, keys * 2);
+        const auto packed = Clock::now();
         if (!reset_list(pso.Get(), err))
             return false;
         cl->SetComputeRootSignature(root.Get());
@@ -180,6 +185,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         cl->Dispatch(32, n / 16, 1);
         if (!close_list(err) || !execute(err))
             return false;
+        const auto completed = Clock::now();
         const auto* output = reinterpret_cast<const float*>(mapped);
         auto* cpu = static_cast<float*>(dst->data);
         for (UINT i = 0; i < n * 4096; ++i) {
@@ -192,11 +198,19 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         }
         if (!compare)
             std::memcpy(cpu, output, n * 16384u);
+        pack_time += packed - started;
+        submit_time += completed - packed;
+        output_time += Clock::now() - completed;
+        auto ms = [](Clock::duration elapsed) {
+            return std::to_string(std::chrono::duration<double, std::milli>(elapsed).count());
+        };
         ++calls;
         if (calls == 1 || calls % 36 == 0)
             log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
-                       " max_abs=" + std::to_string(worst) + "\n");
+                       " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
+                       " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
+                       "\n");
         return true;
     }
 };

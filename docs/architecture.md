@@ -979,7 +979,11 @@ Mode `2` uses AVX2/F16C key packing and 4 by 16 register panels on full
 tiles, with the grouped kernel as fallback. Mode `3` also runs D3D12
 after the CPU and compares every element without replacing the CPU output.
 Mode `4` requests D3D12 directly. Both GPU modes are benchmark-only and
-use a reusable per-layer staging buffer. Check `gqa_gpu` logs for dispatch
+use a reusable per-layer staging buffer. Each group handles 16 queries
+and processes 64 keys per iteration. Other key lengths fall back when
+the final tile would be partial. Cumulative wall times separate CPU packing,
+command recording through fence completion and output validation or copy.
+The middle interval includes queue waits and is not a GPU timestamp. Check `gqa_gpu` logs for dispatch
 counts, fallback and maximum absolute error before comparing latency.
 A direct GPU dispatch does not increment the CPU node count. The independent
 `bench_gqa_decode.txt` switch enables grouped single-query split-KV decode
