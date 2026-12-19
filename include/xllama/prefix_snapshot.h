@@ -23,6 +23,16 @@
 
 namespace xllama {
 
+// Rewinding a compact SWA cache cannot recover evicted local attention cells.
+// The first new query at common needs the preceding window - 1 positions.
+inline bool swa_prefix_resident(size_t common, size_t window, int first, int last) {
+    if (common == 0 || window == 0)
+        return true;
+    const size_t required = common - std::min(common, window - 1);
+    return first >= 0 && last >= first && static_cast<size_t>(first) <= required &&
+           static_cast<size_t>(last) >= common - 1;
+}
+
 enum class PrefixSnapshotAction {
     Clear,           // no usable resident or snapshot; full prefill
     KeepResident,    // new prompt extends resident KV (including generated)

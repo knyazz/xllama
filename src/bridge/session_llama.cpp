@@ -444,7 +444,14 @@ class LlamaSession final : public Session {
         size_t kv_keep = 0;
         if (full_prompt) {
             touch_kv(); // new content from here on, whatever the planner keeps
-            const size_t common = common_kv_prefix(m_kv_tokens, tokens);
+            size_t common = common_kv_prefix(m_kv_tokens, tokens);
+            if (common && model_is_gemma4_e2b_q40(m_model_path) &&
+                !swa_prefix_resident(common, llama_model_n_swa(m_model.get()),
+                                     llama_memory_seq_pos_min(mem, 0),
+                                     llama_memory_seq_pos_max(mem, 0))) {
+                log_output("[xllama] session: compact SWA prefix expired, rebuilding prompt\n");
+                common = 0;
+            }
             bool can_rewind = true;
             if (common > 0 && common < m_kv_tokens.size()) {
                 can_rewind = llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(common), -1);
@@ -1356,7 +1363,7 @@ class LlamaSession final : public Session {
         snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
                  m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
-        return std::string(buf) + (model_is_gemma4_e2b_q40(m_model_path) ? " compact-swa" : "") +
+        return std::string(buf) + (model_is_gemma4_e2b_q40(m_model_path) ? " compact-swa-v2" : "") +
                (m_gqa_prefill == 4   ? " gqa4gpu-pad16"
                 : m_gqa_prefill == 2 ? " gqa4panel"
                 : m_gqa_prefill      ? " gqa4"

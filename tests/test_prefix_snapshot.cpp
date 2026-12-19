@@ -292,3 +292,14 @@ TEST_CASE("prefix checkpoints: the grid follows a non-default ubatch") {
 TEST_CASE("prefix checkpoints: the default ubatch is llama.cpp's at the pin") {
     CHECK(llama_context_default_params().n_ubatch == kLlamaDefaultNUbatch);
 }
+
+TEST_CASE("compact SWA only reuses prefixes with a complete local window") {
+    CHECK_FALSE(swa_prefix_resident(16, 512, 9425, 10448));
+    CHECK(swa_prefix_resident(16, 512, 0, 511));
+    CHECK(swa_prefix_resident(9315, 512, 8804, 9315));
+    CHECK_FALSE(swa_prefix_resident(9315, 512, 8805, 9315));
+    CHECK_FALSE(swa_prefix_resident(9315, 512, 8804, 9313));
+    CHECK_FALSE(swa_prefix_resident(1, 512, -1, -1));
+    CHECK(swa_prefix_resident(0, 512, -1, -1));
+    CHECK(swa_prefix_resident(16, 0, -1, -1));
+}
