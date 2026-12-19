@@ -173,6 +173,11 @@ TEST_CASE("gemma detection") {
 
 TEST_CASE("gemma 4 detection") {
     CHECK(model_is_gemma4("gemma4-e2b"));
+    CHECK(model_is_gemma4_e2b_q40("gemma4-e2b-q40"));
+    CHECK(model_is_gemma4_e2b_q40("models\\gemma-4-E2B-it-Q4_0.gguf"));
+    CHECK_FALSE(model_is_gemma4_e2b_q40("gemma4-e2b"));
+    CHECK_FALSE(model_is_gemma4_e2b_q40("gemma4-e2b-q40/Qwen3-4B-Q4_K_M.gguf"));
+    CHECK_FALSE(model_is_gemma4_e2b_q40("gemma-4-E4B-it-Q4_0.gguf"));
     CHECK(model_is_gemma4("gemma-4-E2B-it-Q3_K_S.gguf"));
     CHECK(model_is_gemma4("/models/gemma4-e2b/Gemma_4_E4B.gguf"));
     CHECK(model_is_gemma("gemma4-e2b")); // still a Gemma id for callers that only ask that

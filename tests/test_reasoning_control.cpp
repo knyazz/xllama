@@ -63,6 +63,8 @@ TEST_CASE("reasoning control: which models a request can switch") {
         {"qwen3-4b", false, true},
         {"gemma4-e2b", false, true},
         {"gemma-4-E2B-it-Q3_K_S.gguf", false, true},
+        {"gemma4-e2b-q40", false, true},
+        {"gemma-4-E2B-it-Q4_0.gguf", false, true},
         {"qwen3-1.7b", false, true},
         {"Qwen3-4B-Q4_K_M.gguf", false, true},
         {"qwen35-0.8b", false, true},

@@ -80,7 +80,14 @@ bool model_is_gemma4(const std::string& model_id) {
            b.find("gemma_4") != std::string::npos;
 }
 
+bool model_is_gemma4_e2b_q40(const std::string& model_id) {
+    const std::string b = to_lower(model_basename(model_id));
+    return b == "gemma4-e2b-q40" || b == "gemma-4-e2b-it-q4_0.gguf";
+}
+
 bool model_is_gemma4_e2b_it(const std::string& model_id) {
+    if (model_is_gemma4_e2b_q40(model_id))
+        return true;
     const std::string b = to_lower(model_basename(model_id));
     return b == "gemma4-e2b" || b == "gemma-4-e2b-it-q3_k_s.gguf";
 }

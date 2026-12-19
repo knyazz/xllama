@@ -244,6 +244,8 @@ class LlamaSession final : public Session {
             llama_context_params cparams =
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
+            if (model_is_gemma4_e2b_q40(m_model_path))
+                cparams.swa_full = false;
             if (!for_embedding && !m_rerank && !m_kv_q8 && !m_resident_flash_kv) {
                 cparams.xllama_gqa_prefill = static_cast<uint8_t>(m_gqa_prefill);
                 cparams.xllama_gqa_decode = static_cast<uint8_t>(m_gqa_decode);
@@ -282,6 +284,8 @@ class LlamaSession final : public Session {
                 cparams =
                     make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                         /*kv_q8=*/false, m_prompt_lookup, for_embedding, m_rerank);
+                if (model_is_gemma4_e2b_q40(m_model_path))
+                    cparams.swa_full = false;
                 if (!admit_new_context(cparams, err))
                     return false;
                 m_ctx.reset(llama_init_from_model(m_model.get(), cparams));
@@ -1352,7 +1356,7 @@ class LlamaSession final : public Session {
         snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
                  m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
-        return std::string(buf) +
+        return std::string(buf) + (model_is_gemma4_e2b_q40(m_model_path) ? " compact-swa" : "") +
                (m_gqa_prefill == 4   ? " gqa4gpu-pad16"
                 : m_gqa_prefill == 2 ? " gqa4panel"
                 : m_gqa_prefill      ? " gqa4"
@@ -1662,6 +1666,8 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     plan.chat_cparams =
         make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
+    if (model_is_gemma4_e2b_q40(plan.path))
+        plan.chat_cparams.swa_full = false;
     if (!sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv) {
         plan.chat_cparams.xllama_gqa_prefill = static_cast<uint8_t>(sp.gqa_prefill);
         plan.chat_cparams.xllama_gqa_decode = static_cast<uint8_t>(sp.gqa_decode);

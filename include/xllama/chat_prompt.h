@@ -40,7 +40,10 @@ bool model_is_gemma(const std::string& model_id);
 // <start_of_turn> / <end_of_turn> with <|turn> / <turn|> and has a system turn.
 bool model_is_gemma4(const std::string& model_id);
 
-// The catalogue E2B instruction checkpoint with the qualified thought-channel template.
+// The Q4_0 E2B profile uses a compact sliding-window cache.
+bool model_is_gemma4_e2b_q40(const std::string& model_id);
+
+// E2B instruction checkpoints with the qualified thought-channel template.
 bool model_is_gemma4_e2b_it(const std::string& model_id);
 
 // True for Llama / Llama-3.x catalogue ids or filenames (substring "llama",

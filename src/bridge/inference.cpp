@@ -549,6 +549,8 @@ InferenceResult run_inference_llama(const InferenceParams& params) {
                    " capped at the model's trained context " + std::to_string(n_ctx) + "\n");
 
     llama_context_params cparams = llama_context_default_params();
+    if (model_is_gemma4_e2b_q40(abs_model_path))
+        cparams.swa_full = false;
     cparams.n_ctx = static_cast<uint32_t>(n_ctx);
     cparams.n_threads = n_threads;
     // Prefill runs on n_threads_batch (default 4, independent of n_threads) —
