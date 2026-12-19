@@ -189,7 +189,9 @@ TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
     constexpr int kv = 8;
     for (const Shape shape :
          {Shape{64, 83, 1, 1, true}, Shape{128, 157, 1, 6, true}, Shape{64, 83, 0, 3, true},
-          Shape{65, 83, 1, 3, false}, Shape{64, 83, 2, 2, false}, Shape{1, 512, 1, 2, false}}) {
+          Shape{65, 83, 1, 3, false}, Shape{64, 83, 2, 2, false}, Shape{1, 512, 1, 2, false},
+          Shape{1, 511, 1, 3, false}, Shape{1, 1031, 1, 6, false}, Shape{1, 512, 2, 2, false},
+          Shape{1, 513, 0, 1, false}}) {
         const int queries = shape.queries;
         const int keys = shape.keys;
         const int mask_heads = shape.mask_heads;
@@ -220,7 +222,8 @@ TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
             auto* data = static_cast<ggml_fp16_t*>(ggml_get_data(mask));
             for (int i = 0; i < queries * mask_heads; ++i) {
                 for (int j = 0; j < keys; ++j) {
-                    const bool hide = (queries > 1 && i == 0) || j > keys - queries + i % queries;
+                    const bool hide = (keys == 1031 && j >= 800) || (queries > 1 && i == 0) ||
+                                      j > keys - queries + i % queries;
                     data[i * keys + j] = ggml_fp32_to_fp16(
                         hide ? -std::numeric_limits<float>::infinity() : -0.01f * (j % 9));
                 }
@@ -231,11 +234,15 @@ TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
         auto* candidate =
             ggml_flash_attn_ext(ctx.get(), q, k, v, mask, 1.0f / std::sqrt(128.0f), 0, 0);
         ggml_flash_attn_ext_enable_gqa_prefill(candidate);
+        ggml_flash_attn_ext_enable_gqa_decode(candidate);
+        const auto decode_before = ggml_cpu_gqa_decode_count();
         auto* graph = ggml_new_graph_custom(ctx.get(), 32, false);
         ggml_build_forward_expand(graph, control);
         ggml_build_forward_expand(graph, candidate);
         const auto before = ggml_cpu_gqa_prefill_count();
         REQUIRE(ggml_graph_compute_with_ctx(ctx.get(), graph, threads) == GGML_STATUS_SUCCESS);
+        const bool decode = queries == 1 && keys >= 512 && mask_heads <= 1;
+        CHECK(ggml_cpu_gqa_decode_count() - decode_before == (decode ? 1u : 0u));
         CHECK(ggml_cpu_gqa_prefill_count() - before == (eligible ? 1u : 0u));
         const auto* expected = ggml_get_data_f32(control);
         const auto* actual = ggml_get_data_f32(candidate);
@@ -247,5 +254,7 @@ TEST_CASE("CPU GQA prefill shares F16 packing only for eligible full tiles") {
             max_error = std::max(max_error, error);
         }
         CHECK(max_error < 1e-5f);
+        if (decode)
+            CHECK(max_error == 0.0f);
     }
 }

@@ -350,8 +350,11 @@ void main_loop() {
 
     #ifdef XLLAMA_USE_LLAMA
     params.gqa_prefill = ::xllama::read_local_int("bench_gqa_prefill.txt", 0) == 1;
-    if (params.gqa_prefill)
-        snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "-gqa4");
+    params.gqa_decode = ::xllama::read_local_int("bench_gqa_decode.txt", 0) == 1;
+    if (params.gqa_prefill || params.gqa_decode)
+        snprintf(host_buf + host_len, sizeof(host_buf) - host_len, "%s%s",
+                 params.gqa_prefill ? "-gqa4" : "", params.gqa_decode ? "-gd4" : "");
+    const auto decode_before = ggml_cpu_gqa_decode_count();
     const auto grouped_before = ggml_cpu_gqa_prefill_count();
     const bool attention_profile = ::xllama::read_local_int("bench_attention_profile.txt", 0) == 1;
     ggml_backend_set_attention_profile(attention_profile);
@@ -359,6 +362,17 @@ void main_loop() {
     InferenceResult res = ::xllama::run_inference(params);
     #ifdef XLLAMA_USE_LLAMA
     ggml_backend_set_attention_profile(false);
+    if (params.gqa_decode) {
+        const auto nodes = ggml_cpu_gqa_decode_count() - decode_before;
+        log_output("[xllama] bench: gqa_decode_nodes=" + std::to_string(nodes) + "\n");
+    }
+    if (::xllama::read_local_int("bench_compare_output.txt", 0) == 1) {
+        std::uint64_t digest = 14695981039346656037ULL;
+        for (unsigned char c : res.output_text)
+            digest = (digest ^ c) * 1099511628211ULL;
+        log_output("[xllama] bench: output_bytes=" + std::to_string(res.output_text.size()) +
+                   " fnv1a=" + std::to_string(digest) + "\n");
+    }
     if (params.gqa_prefill) {
         const auto nodes = ggml_cpu_gqa_prefill_count() - grouped_before;
         log_output("[xllama] bench: gqa_prefill_nodes=" + std::to_string(nodes) + "\n");

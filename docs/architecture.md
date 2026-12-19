@@ -975,13 +975,25 @@ hold the decode trajectory fixed; their host tag echoes `-greedy`.
 For a single-turn GGUF `bench.flag` run, set `bench_gqa_prefill.txt` to `1`
 before launch. Remove it or write `0` for the control. The `-gqa4` host suffix
 records the request. Check `gqa_prefill_nodes` in the log for actual execution.
-Exclude a zero count from the experimental arm. GUI and LAN sessions keep
-the default CPU kernels.
+Exclude a zero count from the experimental arm. The independent
+`bench_gqa_decode.txt` switch enables grouped single-query split-KV decode
+(`-gd4`, `gqa_decode_nodes`) for 512 through 12288 keys. The CPU reads each
+K/V pair for four queries with the original thread partition and FP16
+accumulation. AVX2 reuses expanded queries and values. For synthetic
+benchmarks only, `bench_compare_output.txt` set to `1` logs the generated
+byte count and FNV-1a checksum. Compare nonempty outputs across runs.
+
+GUI and LAN share two independent LocalState switches for the unadapted
+`qwen3-4b-q4km` GGUF session with CPU F16 KV. Set `gguf-gqa-prefill.txt`
+or `gguf-gqa-decode.txt` to `1` and relaunch. Both default off. Remove the
+files and relaunch to revert. The flags participate in session reuse and
+saved state identity. The session log reports actual grouped node counts.
+Embeddings and reranking stay on their original paths.
 
 The candidate shares each packed F16 K/V tile across four query heads on
 the 128-wide, 32-query-head, eight-KV-head layout. It accepts a single
 sequence, full 64-position query tiles up to 512 positions, at most 12288
-keys and a shared mask or no mask. Decode, partial query tiles, quantized
+keys and a shared mask or no mask. Partial prefill tiles, quantized
 caches, sinks, soft caps, ALiBi and sparse attention use the existing paths.
 The planner reserves per-worker scratch for the larger query tile.
 Compare identical prompts, thread counts, physical batches and generation

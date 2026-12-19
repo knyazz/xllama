@@ -35,6 +35,7 @@
 // ---------------------------------------------------------------------------
 #ifdef XLLAMA_USE_LLAMA
 
+    #include "ggml-cpu.h"
     #include "llama.h"
     #include "llama_transfer.h"
 
@@ -150,6 +151,7 @@ class LlamaSession final : public Session {
 
     std::string m_model_path;     // the .gguf the session loaded, for the memory dry run
     llama_model_params m_mparams; // as loaded (GPU placement included)
+    bool m_gqa_prefill, m_gqa_decode;
     bool m_resident_flash_kv = false;
     bool m_context_has_resident_flash_kv = false;
     bool m_kv_q8 = false;           // #171: q8_0 KV + forced flash attention
@@ -174,12 +176,13 @@ class LlamaSession final : public Session {
                           int n_ctx, int n_threads, int n_batch, int n_ubatch, bool kv_q8,
                           bool prompt_lookup, bool prefix_snapshots, int gpu_layers,
                           std::string model_path, const llama_model_params& mparams, bool rerank,
-                          bool resident_flash_kv)
+                          bool resident_flash_kv, bool gqa_prefill, bool gqa_decode)
         : m_model(std::move(model)), m_adapter(std::move(adapter)), m_lora_scale(lora_scale),
           m_n_ctx(n_ctx), m_n_threads(n_threads), m_n_batch(n_batch), m_n_ubatch(n_ubatch),
-          m_model_path(std::move(model_path)), m_mparams(mparams),
-          m_resident_flash_kv(resident_flash_kv), m_kv_q8(kv_q8), m_prompt_lookup(prompt_lookup),
-          m_prefix_snapshots(prefix_snapshots), m_gpu_layers(gpu_layers),
+          m_model_path(std::move(model_path)), m_mparams(mparams), m_gqa_prefill(gqa_prefill),
+          m_gqa_decode(gqa_decode), m_resident_flash_kv(resident_flash_kv), m_kv_q8(kv_q8),
+          m_prompt_lookup(prompt_lookup), m_prefix_snapshots(prefix_snapshots),
+          m_gpu_layers(gpu_layers),
           m_placed_layers(gguf_placed_gpu_layers(gpu_layers, m_model.get())), m_rerank(rerank) {}
 
     // Embedding and default-KV fallback can allocate a different context than
@@ -240,6 +243,10 @@ class LlamaSession final : public Session {
             llama_context_params cparams =
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
+            if (!for_embedding && !m_rerank && !m_kv_q8 && !m_resident_flash_kv) {
+                cparams.xllama_gqa_prefill = m_gqa_prefill;
+                cparams.xllama_gqa_decode = m_gqa_decode;
+            }
             if (m_resident_flash_kv && !for_embedding) {
                 cparams.offload_kqv = true;
                 const auto need = estimate_session_memory(m_model_path, m_mparams, cparams,
@@ -344,6 +351,8 @@ class LlamaSession final : public Session {
 
     InferenceResult generate(const GenerateParams& gp) override try {
         InferenceResult res;
+        const auto prefill_before = m_gqa_prefill ? ggml_cpu_gqa_prefill_count() : 0;
+        const auto decode_before = m_gqa_decode ? ggml_cpu_gqa_decode_count() : 0;
         res.gpu_layers = m_placed_layers;
         if (m_rerank) {
             res.error_msg = "a reranker session does not generate text; use rerank()";
@@ -862,6 +871,13 @@ class LlamaSession final : public Session {
             dlr.first_token_ms > 0.0 ? res.t_p_eval_ms + dlr.first_token_ms : 0.0;
         // read res, not dlr, from here on
         finish_decode(std::move(dlr), res, wd, gp.abort_reason);
+        if (m_gqa_prefill || m_gqa_decode)
+            log_output(
+                "[xllama] session: gqa_prefill_nodes=" +
+                std::to_string(m_gqa_prefill ? ggml_cpu_gqa_prefill_count() - prefill_before : 0) +
+                " gqa_decode_nodes=" +
+                std::to_string(m_gqa_decode ? ggml_cpu_gqa_decode_count() - decode_before : 0) +
+                "\n");
         // Process-wide peak, as the one-shot path and the ORT session report it.
         res.peak_ws_mb = peak_working_set_mb();
         // A cancelled verify batch may have advanced the sampler farther
@@ -1335,7 +1351,8 @@ class LlamaSession final : public Session {
         snprintf(buf, sizeof(buf), "v%d n_ctx=%d kv_q8=%d lora=%.4f params=%llu %s", kStateVersion,
                  m_n_ctx, m_kv_q8 ? 1 : 0, m_adapter ? m_lora_scale : 0.0f,
                  static_cast<unsigned long long>(llama_model_n_params(m_model.get())), desc);
-        return std::string(buf) + (m_context_has_resident_flash_kv ? " resident_flash_kv=1" : "");
+        return std::string(buf) + (m_gqa_prefill ? " gqa4" : "") + (m_gqa_decode ? " gd4" : "") +
+               (m_context_has_resident_flash_kv ? " resident_flash_kv=1" : "");
     }
 
     bool save_state(const std::string& path, std::string* err, std::size_t max_bytes) override {
@@ -1637,6 +1654,10 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     plan.chat_cparams =
         make_context_params(plan.n_ctx, plan.n_threads, sp.n_batch, sp.n_ubatch, plan.gpu_layers,
                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
+    if (!sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv) {
+        plan.chat_cparams.xllama_gqa_prefill = sp.gqa_prefill;
+        plan.chat_cparams.xllama_gqa_decode = sp.gqa_decode;
+    }
     plan.chat_cparams.offload_kqv |=
         sp.resident_flash_kv && !sp.rerank && sp.lora_path.empty() && plan.gpu_layers > 0 &&
         ggml_d3d12_flash_decode_ready() &&
@@ -1740,7 +1761,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     return std::make_unique<LlamaSession>(
         LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
         sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
-        sp.rerank, resident_admitted);
+        sp.rerank, resident_admitted, sp.gqa_prefill, sp.gqa_decode);
 }
 } // namespace detail
 

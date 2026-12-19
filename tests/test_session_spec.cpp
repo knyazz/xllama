@@ -248,3 +248,46 @@ TEST_CASE("same_load: switching resident Flash KV invalidates the session") {
     CHECK_FALSE(same_load(resident_kv, cpu_kv));
     CHECK(same_load(resident_kv, resident_kv));
 }
+
+TEST_CASE("Grouped chat attention is opt-in and changes session identity") {
+    CatalogueLoad c;
+    c.found = c.gguf = true;
+    const auto base = resolve_session_params("qwen3-4b-q4km", c, "", -1);
+    auto sp = base;
+    xllama::configure_chat_gqa(sp, 1, 0);
+    CHECK(sp.gqa_prefill);
+    CHECK_FALSE(sp.gqa_decode);
+    CHECK_FALSE(same_load(base, sp));
+    xllama::configure_chat_gqa(sp, 0, 1);
+    CHECK_FALSE(sp.gqa_prefill);
+    CHECK(sp.gqa_decode);
+    CHECK_FALSE(same_load(base, sp));
+    xllama::configure_chat_gqa(sp, 2, -1);
+    CHECK(same_load(base, sp));
+    for (int i = 0; i < 6; ++i) {
+        sp = base;
+        switch (i) {
+        case 0:
+            sp.model_path = "other";
+            break;
+        case 1:
+            sp.kv_q8 = true;
+            break;
+        case 2:
+            sp.rerank = true;
+            break;
+        case 3:
+            sp.resident_flash_kv = true;
+            break;
+        case 4:
+            sp.lora_path = "adapter";
+            break;
+        case 5:
+            sp.backend = xllama::Backend::Auto;
+            break;
+        }
+        xllama::configure_chat_gqa(sp, 1, 1);
+        CHECK_FALSE(sp.gqa_prefill);
+        CHECK_FALSE(sp.gqa_decode);
+    }
+}

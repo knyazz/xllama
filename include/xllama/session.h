@@ -72,6 +72,10 @@ struct SessionParams {
     // LocalState\hybrid-prefix-snapshots.txt = 0) to opt out.
     bool prefix_snapshots = true;
 
+    // Independent grouped CPU Flash Attention experiments.
+    bool gqa_decode = false;
+    bool gqa_prefill = false;
+
     // Operator opt-in to bounded D3D12-hosted F16 KV for GGUF chat.
     bool resident_flash_kv = false;
 

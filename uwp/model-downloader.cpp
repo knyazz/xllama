@@ -13,6 +13,7 @@
     #include "xllama/atomic_file.h"
     #include "xllama/catalog_trust.h"
     #include "xllama/download_retry.h"
+    #include "xllama/local_knob.h"
     #include "xllama/manifest_merge.h"
     #include "xllama/model_file_plan.h"
     #include "xllama/model_provision.h"
@@ -1087,6 +1088,9 @@ SessionParams CatalogueSessionParams(const std::string& model) {
                                bridge::gguf_n_threads_knob());
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
     sp.resident_flash_kv = c.gguf && bridge::gguf_resident_flash_kv_enabled();
+    if (c.gguf && model == "qwen3-4b-q4km")
+        configure_chat_gqa(sp, ::xllama::read_local_int("gguf-gqa-prefill.txt", 0),
+                           ::xllama::read_local_int("gguf-gqa-decode.txt", 0));
     return sp;
 }
 

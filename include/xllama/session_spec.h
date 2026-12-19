@@ -74,13 +74,21 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
     return sp;
 }
 
+inline void configure_chat_gqa(SessionParams& sp, int prefill, int decode) {
+    const bool eligible = sp.backend == Backend::LlamaCpp && sp.model_path == "qwen3-4b-q4km" &&
+                          sp.lora_path.empty() && !sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv;
+    sp.gqa_prefill = eligible && prefill == 1;
+    sp.gqa_decode = eligible && decode == 1;
+}
+
 // Two parameter sets load the same thing into RAM. Sampling is per generate and
 // threads/batch are tuning knobs, so neither is part of the load identity.
 inline bool same_load(const SessionParams& a, const SessionParams& b) {
     return a.model_path == b.model_path && a.backend == b.backend && a.n_ctx == b.n_ctx &&
            a.n_gpu_layers == b.n_gpu_layers && a.lora_path == b.lora_path &&
-           a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 &&
-           a.prefix_snapshots == b.prefix_snapshots && a.resident_flash_kv == b.resident_flash_kv;
+           a.lora_scale == b.lora_scale && a.kv_q8 == b.kv_q8 && a.gqa_prefill == b.gqa_prefill &&
+           a.gqa_decode == b.gqa_decode && a.prefix_snapshots == b.prefix_snapshots &&
+           a.resident_flash_kv == b.resident_flash_kv;
 }
 
 // The hub's reuse rule (ADR 0007). Identity is the requested load; whether the
