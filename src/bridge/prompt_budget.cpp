@@ -229,7 +229,12 @@ PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
         const std::vector<ChatTurn> kept(turns.begin() + static_cast<std::ptrdiff_t>(drop),
                                          turns.end());
         const auto document = user_text.substr(0, user_text.rfind('\n') + 1);
-        const auto lines = lookup_lines(request, kept, document);
+        // A standalone typed follow-up can outgrow the window by a single
+        // reply. When its sole source turn was dropped, recover only unique
+        // matching user rows. Never bring the previous answer back.
+        const bool recover =
+            drop == 1 && n == 1 && document.empty() && request.source != Source::Manual;
+        const auto lines = lookup_lines(request, recover ? turns : kept, document);
         if (lines.empty() && request.source != Source::Manual)
             return;
         auto prompt = fmt.render_prompt(

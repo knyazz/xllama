@@ -387,16 +387,31 @@ TEST_CASE("Gemma reply modes round trip separately from Qwen and only auto class
 
 TEST_CASE("Gemma hints distinguish task types and avoid documents and explicit formatting") {
     using namespace xllama;
-    for (auto q : {L"Напиши число 350 словами", L"Что внутри кавычек «Москва»?",
+    for (auto q : {L"Напиши число 350 словами", L"Краткая форма прилагательного, женский род",
+                   L"Python output: print('abc'.replace('a','b'))", L"Что внутри кавычек «Москва»?",
                    L"Выведи первые 2 цифры 5643", L"Python output: print(bool(''))",
                    L"По возрастанию через точку с запятой без пробелов: 10 5 3"})
         CHECK_FALSE(gemma_task_hint(q, false).empty());
-    for (auto q : {L"Что нового?", L"Напиши число словами ЗАГЛАВНЫМИ", L"Как работает bool()?",
-                   L"Переведи: внутри кавычек", L"Заметка\nПервые 3 цифры, только",
-                   L"/поиск только последние цифры", L"Верни JSON с числом словами"})
+    for (auto q :
+         {L"Что нового?", L"Напиши число словами ЗАГЛАВНЫМИ", L"Как работает bool()?",
+          L"Как использовать Python str.replace()?", L"Краткая форма прилагательного, мужской род",
+          L"Переведи: внутри кавычек", L"Заметка\nПервые 3 цифры, только",
+          L"/поиск только последние цифры", L"Верни JSON с числом словами"})
         CHECK(gemma_task_hint(q, false).empty());
     CHECK(gemma_task_hint(std::wstring(513, L'x') + L" внутри кавычек", false).empty());
     CHECK_FALSE(gemma_task_hint(L"Какой день недели через 8 дней?", true).empty());
     CHECK(gemma_task_hint(L"Кто выше всех?", true).empty());
     CHECK(gemma_task_hint(L"13 * 17", false).empty());
+}
+
+TEST_CASE("Gemma LAN Auto respects explicit choices and structured replies") {
+    using namespace xllama;
+    CHECK(gemma_lan_auto_allowed({}, false, ""));
+    CHECK_FALSE(gemma_lan_auto_allowed({}, true, ""));
+    CHECK_FALSE(gemma_lan_auto_allowed({}, false, "Client instructions"));
+    for (auto body : {R"({"reasoning_effort":"none"})", R"({"reasoning_effort":"high"})",
+                      R"({"chat_template_kwargs":{"enable_thinking":false}})",
+                      R"({"chat_template_kwargs":{"enable_thinking":true}})",
+                      R"({"reasoning_budget_tokens":100})"})
+        CHECK_FALSE(gemma_lan_auto_allowed(read_reasoning_fields(body), false, ""));
 }

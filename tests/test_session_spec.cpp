@@ -314,20 +314,24 @@ TEST_CASE("Grouped chat attention is opt-in and changes session identity") {
     }
 }
 
-TEST_CASE("Gemma MQA only enables direct prefill on the plain E2B Q4_0 profile") {
+TEST_CASE("Gemma MQA permits opt-in tiled decode only on the plain E2B Q4_0 profile") {
     CatalogueLoad c;
     c.found = c.gguf = true;
     const auto base = resolve_session_params("gemma4-e2b-q40", c, "", -1);
     auto sp = base;
     xllama::configure_chat_gqa(sp, 4, 2);
     CHECK(sp.gqa_prefill == 4);
-    CHECK(sp.gqa_decode == 0);
+    CHECK(sp.gqa_decode == 2);
     CHECK_FALSE(same_load(base, sp));
     for (int mode : {0, 1, 2, 3, 5}) {
-        xllama::configure_chat_gqa(sp, mode, 2);
+        xllama::configure_chat_gqa(sp, mode, 1);
         CHECK(same_load(base, sp));
     }
+    xllama::configure_chat_gqa(sp, 0, 2);
+    CHECK(sp.gqa_decode == 2);
+    CHECK_FALSE(same_load(base, sp));
     sp.kv_q8 = true;
     xllama::configure_chat_gqa(sp, 4, 2);
     CHECK_FALSE(sp.gqa_prefill);
+    CHECK_FALSE(sp.gqa_decode);
 }

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "xllama/reasoning_control.h"
+
 #include <string>
 #include <string_view>
 
@@ -85,10 +87,18 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
                "yes/no answers use lowercase.";
     if (reasoning)
         return {};
+    if (has(L"python") && has(L".replace(") &&
+        (has(L"выведет") || has(L"output") || has(L"print(")))
+        return " Метод строки replace заменяет только первый аргумент вторым. Например, "
+               "\"дом\".replace(\"о\",\"ы\") даёт дым. Оставь остальные символы на своих местах.";
     if (has(L"python") && has(L"bool(") && (has(L"выведет") || has(L"output") || has(L"print(")))
         return " In Python, bool of any nonempty string is True, regardless of its contents.";
     if (has(L"\n"))
         return {};
+    if (has(L"кратк") && has(L"прилагательн") && has(L"женск") && !has(L"множествен"))
+        return " Примеры кратких прилагательных женского рода: красивый — красива, быстрый — "
+               "быстра, строгий — строга, умный — умна, верный — верна, вольный — вольна. Ответь "
+               "только краткой формой.";
     if (has(L"внутри кавычек") && !has(L"с кавычками"))
         return " Извлекай содержимое без внешних кавычек, точно сохраняя внутренний текст. "
                "Например, «Дом!» → Дом!";
@@ -103,5 +113,13 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
         !has(L"с точкой") && !has(L"с большой"))
         return " Запиши числительное словами со строчной буквы, без точки.";
     return {};
+}
+
+// A request override always wins. The server calls this only for plain
+// Gemma Q4_0 chat after validating reasoning fields and the token limit.
+inline bool gemma_lan_auto_allowed(const ReasoningFields& fields, bool structured,
+                                   std::string_view system) {
+    return !structured && system.empty() && fields.effort == ReasoningSwitch::Absent &&
+           fields.enable_thinking == ReasoningSwitch::Absent && !*fields.budget.key;
 }
 } // namespace xllama

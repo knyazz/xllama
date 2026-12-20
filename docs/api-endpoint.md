@@ -666,6 +666,8 @@ it in `reasoning_tokens`, as for a model that reasons by default.
 
 The catalogue Gemma 4 E2B IT checkpoint signals enabled reasoning with `<|think|>` in the system turn. Its generated `<|channel>thought` block is returned in the reasoning field in buffered and streamed replies. A model can answer a short question directly in either mode. The qualified GGUF is `gemma-4-E2B-it-Q3_K_S.gguf`; other Gemma checkpoints keep their existing capability response. [Pinned GGUF](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/blob/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q3_K_S.gguf).
 
+For the local `gemma4-e2b-q40` profile, selecting **Авто** in the console Gemma settings also opts plain LAN chat into automatic task hints and reasoning. Omit the system message and reasoning controls to use it. Explicit `reasoning_effort`, `chat_template_kwargs.enable_thinking` or native `think` takes precedence and disables hints. A nonempty system message, a JSON grammar or a tool proposal bypasses Auto. Automatic reasoning requires a reply limit of at least 512 tokens and preserves the client's limit. The console forced reasoning mode applies only to the GUI.
+
 ### Reasoning budget (`reasoning_budget_tokens`)
 
 A chat request may cap the tokens a model spends reasoning before it answers

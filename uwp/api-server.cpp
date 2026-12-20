@@ -44,6 +44,7 @@
     #include "xllama/chat_prompt.h"
     #include "xllama/compute_admission.h"
     #include "xllama/diffusion/request.h"
+    #include "xllama/gemma_reply.h"
     #include "xllama/http_framing.h"
     #include "xllama/local_knob.h"
     #include "xllama/model_provision.h"
@@ -1172,10 +1173,9 @@ std::string handle_tool_proposal_locked(
 
 // Handles one chat request under session_hub().mtx (already locked by the caller).
 // |native| is the parsed Ollama request for /api/chat and /api/generate (its
-// canonical body is |body|), null for /v1/chat/completions. |thinking| is the
-// request's effective reasoning, decided before admission (decide_reasoning,
-// reasoning_control.h); plain chat and a tool proposal both render it, and
-// its budget (#680) is checked here against the reply limit. Errors
+// canonical body is |body|), null for /v1/chat/completions. Explicit reasoning
+// controls are decided before admission. Plain Gemma Auto may select reasoning
+// after checking the effective reply limit when no controls were sent. Errors
 // return the OpenAI error shape; handle_connection rewrites them for a native
 // client.
 std::string handle_chat_locked(const ::xllama::ApiRequestFields& fields, const std::string& body,
@@ -1183,9 +1183,10 @@ std::string handle_chat_locked(const ::xllama::ApiRequestFields& fields, const s
                                StreamSocket const& socket, bool stream, ChatResponse& response,
                                const ::xllama::OllamaRequest* native,
                                const ::xllama::ReasoningDecision& reasoning,
+                               const ::xllama::ReasoningFields& reasoning_fields,
                                const ::xllama::ResponseFormatDecision& response_format,
                                const std::string& response_grammar) {
-    const bool thinking = reasoning.thinking;
+    bool thinking = reasoning.thinking;
     // A tool proposal is parsed here and executed by the client. This process
     // does not run tools. Plain chat (no schema, empty tools, tool_choice none)
     // stays on ChatFormat below. A native transcript that replays tool calls
@@ -1407,6 +1408,22 @@ std::string handle_chat_locked(const ::xllama::ApiRequestFields& fields, const s
         return handle_tool_proposal_locked(
             fields, request, session, model, thinking, reasoning.budget, model_is_coding,
             policy_n_ctx, n_predict, model_sampling, ticket, status, socket, stream, response);
+
+    // Auto is opt-in. The console forced mode never forces LAN clients.
+    // Avoid starting a thought channel under a short client token limit.
+    if (::xllama::model_is_gemma4_e2b_q40(model) &&
+        ::xllama::gemma_lan_auto_allowed(reasoning_fields, response_format.json(), system) &&
+        final_user.size() <= 2048) {
+        const auto settings = ::xllama::read_local_file(::xllama::kSettingsFileName);
+        if (settings && ::xllama::parse_app_settings(*settings).settings.gemma_reply_mode ==
+                            ::xllama::kGemmaAuto) {
+            const auto question = ::xllama::utf8_to_wstring(final_user);
+            thinking = n_predict >= ::xllama::kGemmaReasonTokens &&
+                       ::xllama::gemma_reasoning(::xllama::kGemmaAuto, question);
+            system = ::xllama::kDefaultSystemPrompt;
+            system.append(::xllama::gemma_task_hint(question, thinking));
+        }
+    }
 
     // Small instruct models degrade badly with an empty system turn (they
     // hallucinate the next role instead of answering); the chat UI always seeds
@@ -3037,7 +3054,7 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
                 try {
                     json = handle_chat_locked(fields, body, status, ticket, socket, stream,
                                               response, native ? &*native : nullptr, reasoning,
-                                              response_format, response_grammar);
+                                              reasoning_fields, response_format, response_grammar);
                     // Native Ollama errors are {"error":"<text>"}.
                     if (native && status[0] != '2' && !json.empty())
                         json = ollama_error_json(error_text(json));

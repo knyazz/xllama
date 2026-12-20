@@ -357,3 +357,30 @@ TEST_CASE("Gemma automatically retrieves typed rows across retained user turns")
     CHECK(trimmed.dropped == 1);
     CHECK(trimmed.prompt == fmt.render_prompt("", {}, en));
 }
+
+TEST_CASE("Gemma recovers distinct user rows after dropping its only source exchange") {
+    const auto fmt = chat_format_for("gemma4-e2b-q40");
+    const std::string q = "Give only the words for records 2 and 1 in that order.";
+    const std::string rows = "Record 1 is red.\nRecord 2 is blue.\n";
+    const std::string padding(5000, 'x');
+    const auto fit = [&](std::string prefix, const std::string& question, int ctx) {
+        return fit_prompt(fmt, "", {{prefix + padding, "Record 1 is fake."}}, question, ctx, 32,
+                          fake_count);
+    };
+    const auto r = fit(rows, q, 512);
+    CHECK(r.fits);
+    CHECK(r.dropped == 1);
+    CHECK(r.n_tokens == fake_count(r.prompt));
+    CHECK(r.prompt.find("Matching source lines:\nRecord 2 is blue.\nRecord 1 is red.") !=
+          std::string::npos);
+    CHECK(r.prompt.find("fake") == std::string::npos);
+    CHECK(r.prompt.find(padding) == std::string::npos);
+    CHECK(fit(rows + "Record 1 is black.\n", q, 512).prompt == fmt.render_prompt("", {}, q));
+    CHECK(fit(rows, "/find " + q, 512).prompt.find("Matching source lines:") == std::string::npos);
+    const auto tight =
+        fit_prompt(fmt, "", {{rows, "answer"}}, q, 512, 32, [](const std::string& s) {
+            return s.find("Record 1") == std::string::npos ? 20 : 500;
+        });
+    CHECK(tight.fits);
+    CHECK(tight.prompt == fmt.render_prompt("", {}, q));
+}

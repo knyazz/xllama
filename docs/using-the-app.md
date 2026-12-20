@@ -521,7 +521,7 @@ Select Gemma 4 E2B Q4_0 in **Settings**, choose a mode under **Gemma · режи
 The choice is independent of Qwen3. **Быстрый** is the default and uses **Max new tokens**.
 **Авто** uses simple Russian and English cues for short arithmetic and logic questions.
 It can miss a task or reason unnecessarily. Multiline input stays fast.
-With the default system prompt, Auto also offers brief instructions to the model for selected short tasks such as extracting digits, spelling out numbers, formatting lists and interpreting Python truth values. Custom system prompts disable these hints. Changing hints can require reprocessing chat history.
+With the default system prompt, Auto also offers brief instructions to the model for selected short tasks such as extracting digits, spelling out numbers, forming short feminine adjectives, formatting lists and interpreting Python truth values and string replacements. Custom system prompts disable these hints. Selecting **Авто** also enables automatic choices in plain Gemma LAN chat when the client omits the system message and reasoning controls. Changing hints can require reprocessing chat history.
 **Рассуждение** requests reasoning on every turn. Both reasoning paths share a total of 512
 tokens between thought and answer. A long thought can leave no answer. Only the final answer is displayed.
 The LAN API continues to use the request's reasoning controls.
@@ -542,7 +542,9 @@ Put `/find What are the values for 23 and 17?` on the last line of a plain chat 
 The Russian spelling is `/поиск Какие значения у 23 и 17?`. This also works in plain LAN chat.
 The app looks for the first decimal number on each line in the retained user messages and
 the text above the question. It repeats matching lines immediately after the question in
-the order requested. It skips questions containing a question mark, template markers and
+the order requested. If the only previous exchange no longer fits, a standalone
+automatic record or ticket question can still retrieve unique rows from that user message.
+It skips questions containing a question mark, template markers and
 lines over 384 bytes. Use up to eight numbers of at most 20 digits each.
 If a number is missing or ambiguous or the extra text would exceed the context budget,
 the model answers without the extra lines. Verify important answers against the source.
