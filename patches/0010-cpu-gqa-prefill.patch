@@ -1,11 +1,11 @@
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
-index dc6453c..277ed62 100644
+index dc6453c..b6ffa4b 100644
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
 @@ -126,2 +126,6 @@ extern "C" {
      GGML_BACKEND_API void ggml_cpu_init(void);
 +    typedef bool (*ggml_gqa_offload_fn)(struct ggml_tensor * dst, bool compare);
-+    GGML_BACKEND_API void ggml_cpu_set_gqa_offload(ggml_gqa_offload_fn fn);
++    GGML_BACKEND_API void ggml_cpu_set_gqa_offload(ggml_gqa_offload_fn fn, bool global_decode);
 +    GGML_BACKEND_API uint64_t ggml_cpu_gqa_prefill_count(void);
 +    GGML_BACKEND_API uint64_t ggml_cpu_gqa_decode_count(void);
 
@@ -63,14 +63,14 @@ index 642f3b4..7e5a11d 100644
 +                        size_t prefill = sizeof(float)*(qt*DK + 2*qt*GGML_FA_TILE_KV + qt*DV + GGML_FA_TILE_KV*DV + GGML_FA_TILE_KV*DK)*n_tasks;
 
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 85e1701..f264b2b 100644
+index 85e1701..ca2a452 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11,2 +11,3 @@
  #include <algorithm>
 +#include <atomic>
  #include <cfloat>
-@@ -9055,2 +9056,263 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+@@ -9055,2 +9056,265 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
 
 +static std::atomic<uint64_t> gqa_decode_count{0};
 +
@@ -244,9 +244,11 @@ index 85e1701..f264b2b 100644
 +    }
 +}
 +
++static std::atomic<bool> gqa_global_decode{false};
 +static std::atomic<ggml_gqa_offload_fn> gqa_offload{nullptr};
 +
-+void ggml_cpu_set_gqa_offload(ggml_gqa_offload_fn fn) {
++void ggml_cpu_set_gqa_offload(ggml_gqa_offload_fn fn, bool global_decode) {
++    gqa_global_decode.store(global_decode, std::memory_order_relaxed);
 +    gqa_offload.store(fn, std::memory_order_release);
 +}
 +
@@ -334,12 +336,12 @@ index 85e1701..f264b2b 100644
 +// Each packed K/V tile is then consumed by all Heads before advancing.
 +template<int Heads>
  static void ggml_compute_forward_flash_attn_ext_tiled(
-@@ -9129,3 +9391,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9129,3 +9393,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
 -    static constexpr int Q_TILE_SZ  = ggml_fa_tile_config::Q;
 +    static constexpr int Q_TILE_SZ  = ggml_fa_tile_config::Q * Heads;
      static constexpr int KV_TILE_SZ = ggml_fa_tile_config::KV;
-@@ -9143,6 +9405,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9143,6 +9407,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
          // - limited by head boundary (neq1 - iq1) to avoid crossing into next head
 -        const int tile_rows = MIN(Q_TILE_SZ, MIN((int)(ir1 - ir), (int)(neq1 - iq1)));
 +        const int positions = MIN(Q_TILE_SZ/Heads, MIN((int)(ir1 - ir), (int)(neq1 - iq1)));
@@ -349,32 +351,32 @@ index 85e1701..f264b2b 100644
 -        const uint32_t h = iq2; // head index
 +        const uint32_t h = iq2 * Heads; // head index
          const float slope = (max_bias > 0.0f) ? h < n_head_log2 ? powf(m0, h + 1) : powf(m1, 2*(h - n_head_log2) + 1) : 1.0f;
-@@ -9160,3 +9423,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9160,3 +9425,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
          // KQ:     Q_TILE_SZ * KV_TILE_SZ (attention scores in float)
 -        // mask:   Q_TILE_SZ * KV_TILE_SZ (mask in float)
 +        // mask:   Q_TILE_SZ * KV_TILE_SZ (first positions rows shared by the group)
          // VKQ32:  Q_TILE_SZ * DV (FP32 output accumulator)
-@@ -9178,3 +9441,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9178,3 +9443,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
          const int ik3 = iq3 / rk3;
 -        const int ik2 = iq2 / rk2;
 +        const int ik2 = h / rk2;
 
-@@ -9182,3 +9445,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9182,3 +9447,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
          const int iv3 = iq3 / rv3;
 -        const int iv2 = iq2 / rv2;
 +        const int iv2 = h / rv2;
 
-@@ -9187,3 +9450,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9187,3 +9452,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
              for (int tq = 0; tq < tile_rows; tq++) {
 -                const float * pq = (const float *) ((char *) q->data + ((iq1 + tq)*nbq1 + iq2*nbq2 + iq3*nbq3));
 +                const float * pq = (const float *) ((char *) q->data + ((iq1 + tq/Heads)*nbq1 + (h + tq%Heads)*nbq2 + iq3*nbq3));
                  memcpy(Q_f32 + tq * DK, pq, DK * sizeof(float));
-@@ -9204,3 +9467,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9204,3 +9469,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
                  bool can_skip = true;
 -                for (int tq = 0; tq < tile_rows; tq++) {
 +                for (int tq = 0; tq < positions; tq++) {
                      const ggml_fp16_t * mp_row = (const ggml_fp16_t *)((const char *) mask->data + (iq1 + tq)*mask->nb[1] + (iq2%mask->ne[2])*mask->nb[2] + (iq3%mask->ne[3])*mask->nb[3]);
-@@ -9223,2 +9486,11 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9223,2 +9488,11 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
 +#if defined(__AVX2__) && defined(__F16C__) && !defined(__AVX512F__)
 +            const bool panel = Heads == 4 && dst->op_params[5] == 2 && Q_TILE_SZ == 256 &&
@@ -386,11 +388,11 @@ index 85e1701..f264b2b 100644
 +#endif
 +            {
              // Pack K tile transposed: K_f32[dk][kv] so KV_TILE is contiguous (SIMD dim)
-@@ -9241,2 +9513,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9241,2 +9515,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
              simd_gemm(KQ, (const float *)Q_q, K_f32, Q_TILE_SZ, DK, KV_TILE_SZ);
 +            }
              ggml_vec_scale_f32(Q_TILE_SZ * KV_TILE_SZ, KQ, scale);
-@@ -9258,3 +9531,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9258,3 +9533,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
              if (mask) {
 -                ggml_vec_add_f32(tile_rows * KV_TILE_SZ, KQ, KQ, mask32);
 +                if (Heads == 1) {
@@ -402,7 +404,7 @@ index 85e1701..f264b2b 100644
 +                    }
 +                }
              }
-@@ -9303,3 +9583,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9303,3 +9585,10 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
              }
 -            simd_gemm(VKQ32, KQ, V32, Q_TILE_SZ, KV_TILE_SZ, DV);
 +#if defined(__AVX2__) && defined(__F16C__) && !defined(__AVX512F__)
@@ -414,19 +416,19 @@ index 85e1701..f264b2b 100644
 +                simd_gemm(VKQ32, KQ, V32, Q_TILE_SZ, KV_TILE_SZ, DV);
 +            }
          }
-@@ -9331,4 +9618,4 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9331,4 +9620,4 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
              // dst indices
 -            const int i1 = iq1 + tq;
 -            const int i2 = iq2;
 +            const int i1 = iq1 + tq/Heads;
 +            const int i2 = iq2*Heads + tq%Heads;
              const int i3 = iq3;
-@@ -9339,3 +9626,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9339,3 +9628,3 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
 
 -        ir += tile_rows;
 +        ir += positions;
      }
-@@ -9466,3 +9753,42 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9466,3 +9755,45 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
 -    if (use_split_kv_path) {
 +    // Gemma 4 E2B uses MQA with different local and global head widths.
@@ -441,7 +443,10 @@ index 85e1701..f264b2b 100644
 +    // Only the GPU can pad incomplete query tiles. Keep the CPU planner unchanged.
 +    const bool gpu_prefill = !use_ref && (dst->op_params[5] == 3 || dst->op_params[5] == 4) &&
 +                             neq1 > 1 && neq1 <= 512 && (ggml_gqa_layout(dst) || gemma);
-+    const auto offload = gpu_prefill ? gqa_offload.load(std::memory_order_acquire) : nullptr;
++    const bool gpu_decode = !use_ref && gemma && neq0 == 512 && neq1 == 1 && nek1 >= 2048 &&
++                            (dst->op_params[5] == 3 || dst->op_params[5] == 4) &&
++                            gqa_global_decode.load(std::memory_order_relaxed);
++    const auto offload = (gpu_prefill || gpu_decode) ? gqa_offload.load(std::memory_order_acquire) : nullptr;
 +    if (offload && dst->op_params[5] == 4) {
 +        // Publish the outcome before workers reuse scratch on fallback.
 +        auto * done = (unsigned char *) params->wdata;
@@ -470,11 +475,11 @@ index 85e1701..f264b2b 100644
 +        }
 +    } else if (use_split_kv_path) {
          const int64_t chunk_size = (nek1 + nth - 1) / nth;
-@@ -9475,2 +9801,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9475,2 +9806,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
          const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
 +        const auto * mask = dst->src[3];
 
-@@ -9479,3 +9806,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9479,3 +9811,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
 -        if (ic_start < nek1) {
 +        if (ic_start < nek1 && (dst->op_params[6] == 1 || dst->op_params[6] == 2) && ggml_gqa_layout(dst) &&
@@ -489,12 +494,12 @@ index 85e1701..f264b2b 100644
 +            }
 +        } else if (ic_start < nek1) {
              for (int64_t q_head = 0; q_head < neq2; q_head++) {
-@@ -9541,3 +9878,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9541,3 +9883,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
              if (use_tiled) {
 -                ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
 +                ggml_compute_forward_flash_attn_ext_tiled<1>(params, dst, ir0, ir1);
              } else {
-@@ -9549,2 +9886,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9549,2 +9891,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
      }
 +    if (dst->op_params[5] == 3 && offload) {
 +        ggml_barrier(params->threadpool);

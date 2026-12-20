@@ -296,3 +296,29 @@ TEST_CASE("fit_prompt: LFM3's catalogue n_predict 1792 against n_ctx 2048 and 40
     CHECK(wide.dropped == 0);
     CHECK(wide.n_tokens + 1793 <= 4096);
 }
+
+TEST_CASE("Gemma numbered lookup uses retained user lines in question order") {
+    const auto fmt = chat_format_for("gemma4-e2b-q40");
+    const std::vector<ChatTurn> history = {
+        {"Item 123: red\nItem 12: blue\nWhat is 12?", "12: wrong"}};
+    const std::string question = "Item 8: green\n/поиск Цвета 8 и 12?";
+    auto fit = fit_prompt(fmt, "", history, question, 4096, 32, fake_count);
+    CHECK(fit.fits);
+    CHECK(fit.n_tokens == fake_count(fit.prompt));
+    CHECK(
+        fit.prompt.find("Цвета 8 и 12?\nMatching source lines:\nItem 8: green\nItem 12: blue\n") !=
+        std::string::npos);
+    CHECK_FALSE(is_numbered_lookup(chat_format_for("qwen3-4b-q4km"), question));
+    CHECK_FALSE(is_numbered_lookup(fmt, "/find 12\nregular question"));
+    for (const std::string q :
+         {"/find 1", "Item 12: orange\n/find 12", "/find 8 12", "What is 12?"})
+        CHECK(fit_prompt(fmt, "", history, q, 4096, 32, fake_count)
+                  .prompt.find("Matching source lines:") == std::string::npos);
+    const auto tight = fit_prompt(fmt, "", history, "/find 12", 4096, 32, [](const std::string& p) {
+        return p.find("Matching source lines:") == std::string::npos ? 100 : 4096;
+    });
+    CHECK(tight.fits);
+    CHECK(tight.dropped == 0);
+    CHECK(tight.n_tokens == 100);
+    CHECK(tight.prompt.find("Matching source lines:") == std::string::npos);
+}

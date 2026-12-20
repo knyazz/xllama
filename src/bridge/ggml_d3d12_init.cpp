@@ -39,6 +39,8 @@
         #include "ggml_d3d12_mmv_q6_k_t64_dxil.h"
         #include "ggml_d3d12_mmv_q8_0_t128_dxil.h"
         #include "ggml_d3d12_mmv_q8_0_t64_dxil.h"
+        #include "ggml_d3d12_mqa_decode_merge_dxil.h"
+        #include "ggml_d3d12_mqa_decode_partial_dxil.h"
         #include "ggml_d3d12_quantize_q8_0_dxil.h"
         #include "ggml_d3d12_quantize_q8_k_dxil.h"
         #include "ggml_d3d12_rms_norm_f32_dxil.h"
@@ -101,7 +103,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 offsets[] = {0, 8 * mib, 16 * mib, 40 * mib, 64 * mib};
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
-    ComPtr<ID3D12PipelineState> local_mqa, global_mqa;
+    ComPtr<ID3D12PipelineState> local_mqa, global_mqa, partial, merge;
+    unsigned decode_calls = 0;
     unsigned local_calls = 0, global_calls = 0;
     unsigned calls = 0;
     float worst = 0;
@@ -218,14 +221,31 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         if ((!mqa && dim != 128) || q->ne[2] != heads || k->ne[2] != kv_heads ||
             v->ne[2] != kv_heads || k->ne[0] != dim || v->ne[0] != dim || v->ne[1] != keys ||
             !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
-            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || n < 2 || n > 512 ||
-            !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride || q->nb[0] != 4 ||
-            k->nb[0] != 2 || v->nb[0] != 2) {
+            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || !n || (n == 1 && dim != 512) ||
+            n > 512 || !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride ||
+            q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
         }
         auto* pipeline = pso.Get();
-        if (mqa) {
+        const bool decode = n == 1;
+        if (decode) {
+            auto create = [&](ComPtr<ID3D12PipelineState>& target, D3D12_SHADER_BYTECODE code) {
+                if (target)
+                    return true;
+                D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+                desc.pRootSignature = root.Get();
+                desc.CS = code;
+                return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&target)));
+            };
+            if (!create(partial,
+                        {kGgmlD3d12MqaDecodePartialDxil, kGgmlD3d12MqaDecodePartialDxilSize}) ||
+                !create(merge, {kGgmlD3d12MqaDecodeMergeDxil, kGgmlD3d12MqaDecodeMergeDxilSize})) {
+                err = "mqa-pipeline";
+                return false;
+            }
+            pipeline = partial.Get();
+        } else if (mqa) {
             auto& target = dim == 256 ? local_mqa : global_mqa;
             if (!target) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
@@ -245,7 +265,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
             auto* out = mapped + offsets[slot];
             const auto* in = static_cast<const unsigned char*>(x->data);
-            if (x->nb[2] == bytes && x->nb[1] == heads * bytes) {
+            if ((heads == 1 || x->nb[2] == bytes) && x->nb[1] == heads * bytes) {
                 std::memcpy(out, in, rows * heads * bytes);
             } else {
                 for (UINT r = 0; r < rows; ++r)
@@ -260,7 +280,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         pack(4, mask, n, 1, keys * 2);
         // Repeat a valid query and its mask to fill the final shader group.
         // Padded rows never leave scratch and do not enter the KV cache.
-        const UINT padded = (n + 15u) & ~15u;
+        const UINT padded = decode ? 1u : (n + 15u) & ~15u;
         for (UINT r = n; r < padded; ++r) {
             auto repeat = [&](UINT slot, UINT stride) {
                 auto* base = mapped + offsets[slot];
@@ -278,7 +298,20 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         for (UINT i = 0; i < 5; ++i)
             cl->SetComputeRootUnorderedAccessView(2 + i,
                                                   scratch->GetGPUVirtualAddress() + offsets[i]);
-        cl->Dispatch(heads, padded / 16, 1);
+        if (decode) {
+            // The first 4096 floats hold the final result. Even 192 tiles
+            // of 8 x 514 floats fit in the remaining space before Q.
+            static_assert((4096 + 192 * 8 * 514) * sizeof(float) <= offsets[1]);
+            cl->Dispatch(heads, keys / 64, 1);
+            D3D12_RESOURCE_BARRIER barrier{};
+            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            barrier.UAV.pResource = scratch.Get();
+            cl->ResourceBarrier(1, &barrier);
+            cl->SetPipelineState(merge.Get());
+            cl->Dispatch(heads, 4, 1);
+        } else {
+            cl->Dispatch(heads, padded / 16, 1);
+        }
         if (!close_list(err) || !execute(err))
             return false;
         const auto completed = Clock::now();
@@ -307,17 +340,20 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             return std::to_string(std::chrono::duration<double, std::milli>(elapsed).count());
         };
         ++calls;
+        if (decode)
+            ++decode_calls;
         if (dim == 256)
             ++local_calls;
         if (dim == 512)
             ++global_calls;
-        if (calls == 1 || calls % (mqa ? 35 : 36) == 0)
+        if (calls == 1 || (decode && (decode_calls == 1 || decode_calls % 56 == 0)) ||
+            calls % (mqa ? 35 : 36) == 0)
             log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
-                       " reference_abs=" + std::to_string(reference_error) +
-                       " mqa256=" + std::to_string(local_calls) +
+                       " reference_abs=" + std::to_string(reference_error) + " decode512=" +
+                       std::to_string(decode_calls) + " mqa256=" + std::to_string(local_calls) +
                        " mqa512=" + std::to_string(global_calls) + "\n");
         return true;
     }
@@ -609,6 +645,7 @@ bool init_gpu(Gpu& g) {
                (g.pipelines.pso_flash_decode ? "1" : "0") + "\n");
     g.options.gemma_output =
         options.gemma_output && d3d12_optional_mmv_ready(GGML_TYPE_Q8_0, g.pipelines.optional_mmv);
+    g.options.gemma_decode = options.gemma_decode;
     if (options.gemma_projection) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = g.pipelines.root.Get();
@@ -692,7 +729,7 @@ Gpu& gpu() {
         g.init.ok = init_gpu(g);
         ready_gpu.store(&g, std::memory_order_release);
         if (g.init.ok)
-            ggml_cpu_set_gqa_offload(prefill_offload);
+            ggml_cpu_set_gqa_offload(prefill_offload, g.options.gemma_decode);
     });
     return g;
 }

@@ -1743,15 +1743,17 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK_FALSE(none.rms_norm);
     CHECK_FALSE(none.swiglu);
     CHECK_FALSE(none.flash_decode);
+    CHECK_FALSE(none.gemma_decode);
     CHECK_FALSE(none.gemma_projection);
     CHECK_FALSE(none.gemma_output);
     // The backend reads exactly these files, each once.
     std::sort(asked.begin(), asked.end());
     CHECK(asked == std::vector<std::string>{"d3d12-bias-add.txt", "d3d12-dispatch-timing.txt",
-                                            "d3d12-flash-decode.txt", "d3d12-gemma-output.txt",
-                                            "d3d12-gemma-projection.txt", "d3d12-gpu-quant.txt",
-                                            "d3d12-prefill-columns.txt", "d3d12-rope.txt",
-                                            "d3d12-segment.txt", "d3d12-swiglu.txt"});
+                                            "d3d12-flash-decode.txt", "d3d12-gemma-decode.txt",
+                                            "d3d12-gemma-output.txt", "d3d12-gemma-projection.txt",
+                                            "d3d12-gpu-quant.txt", "d3d12-prefill-columns.txt",
+                                            "d3d12-rope.txt", "d3d12-segment.txt",
+                                            "d3d12-swiglu.txt"});
 
     const auto all = xllama::d3d12_backend_options_from([](const char* name) {
         return std::string(name) == "d3d12-prefill-columns.txt" ? std::string(" 4\n")
@@ -1766,6 +1768,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(all.rms_norm);
     CHECK(all.swiglu);
     CHECK(all.flash_decode);
+    CHECK(all.gemma_decode);
     CHECK(all.gemma_projection);
     CHECK(all.gemma_output);
 

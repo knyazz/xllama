@@ -514,3 +514,14 @@ alternative ([../diffusion/README.md](../diffusion/README.md)). Each
 generation writes
 `diffuse-out.png`, `diffuse-result.csv` (per-stage timings) and a live
 `diffuse-progress.txt`; no cleanup is needed between runs.
+
+## Numbered lines in Gemma 4 E2B chat
+
+Put `/find What are the values for 23 and 17?` on the last line of a plain chat message.
+The Russian spelling is `/поиск Какие значения у 23 и 17?`. This also works in plain LAN chat.
+The app looks for the first decimal number on each line in the retained user messages and
+the text above the question. It repeats matching lines immediately after the question in
+the order requested. It skips questions containing a question mark, template markers and
+lines over 384 bytes. Use up to eight numbers of at most 20 digits each.
+If a number is missing or ambiguous or the extra text would exceed the context budget,
+the model answers without the extra lines. Verify important answers against the source.

@@ -162,6 +162,7 @@ struct D3d12BackendOptions {
     bool swiglu = false;   // d3d12-swiglu.txt = 1
     bool gemma_output = false;
     bool gemma_projection = false;
+    bool gemma_decode = false;
     bool flash_decode = false; // d3d12-flash-decode.txt = 1
 };
 

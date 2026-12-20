@@ -634,7 +634,8 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
             // On a sub-catalogue context, KV + delta can leave only one token
             // for the reply. Fit the whole turn first; llama.cpp can still reuse
             // its resident prefix when generating from the fitted prompt.
-            if (do_reuse && plan_n_ctx >= ::xllama::kMinSessionNCtx) {
+            if (do_reuse && plan_n_ctx >= ::xllama::kMinSessionNCtx &&
+                !::xllama::is_numbered_lookup(fmt, user_text)) {
                 res = run_turn(delta_prompt, /*reuse=*/true, /*reset=*/false);
                 // Retry only a refused continuation. A backend error can precede the
                 // first token and must reach the UI even when a fresh prefill could run.

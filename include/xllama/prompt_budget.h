@@ -16,6 +16,9 @@
 
 namespace xllama {
 
+// A lookup needs the retained user turns, even when a KV delta is available.
+bool is_numbered_lookup(const ChatFormat& fmt, std::string_view text);
+
 // Counts tokens the way the model that will GENERATE counts them —
 // Session::count_tokens bound to the resident session. Nothing here estimates
 // from character counts: the trimmer used to, and the estimate silently paid for

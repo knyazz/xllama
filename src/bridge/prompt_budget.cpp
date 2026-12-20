@@ -54,6 +54,83 @@ std::string context_overflow_message(int n_tokens, int n_ctx) {
            " tokens exceed n_ctx=" + std::to_string(n_ctx);
 }
 
+namespace {
+
+// Only examine the final line. Keep the rest of the user's document byte-identical.
+std::string_view lookup_question(const ChatFormat& fmt, std::string_view text) {
+    if (fmt.thinking_markup != ThinkingMarkup::GemmaChannel)
+        return {};
+    text.remove_prefix(text.rfind('\n') + 1);
+    for (std::string_view prefix : {"/find ", "/поиск "}) {
+        if (text.substr(0, prefix.size()) == prefix)
+            return text.substr(prefix.size());
+    }
+    return {};
+}
+
+std::string_view number(std::string_view text) {
+    constexpr auto digits = "0123456789";
+    const auto pos = text.find_first_of(digits);
+    if (pos == text.npos)
+        return {};
+    text.remove_prefix(pos);
+    return text.substr(0, text.find_first_not_of(digits));
+}
+
+std::string lookup_lines(std::string_view question, const std::vector<ChatTurn>& kept,
+                         std::string_view document) {
+    std::vector<std::string_view> ids;
+    while (true) {
+        const auto id = number(question);
+        if (id.empty())
+            break;
+        if (id.size() > 20 || ids.size() == 8)
+            return {};
+        ids.push_back(id);
+        question.remove_prefix(question.find(id) + id.size());
+    }
+    if (ids.empty())
+        return {};
+    std::vector<std::string_view> matches(ids.size());
+    auto scan = [&](std::string_view text) {
+        while (!text.empty()) {
+            auto line = text.substr(0, text.find('\n'));
+            text.remove_prefix(std::min(text.size(), line.size() + 1));
+            if (line.size() > 384 || line.find('?') != line.npos || line.find("<|") != line.npos ||
+                line.find("/find ") == 0 || line.find("/поиск ") == 0)
+                continue;
+            const auto key = number(line);
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (key == ids[i]) {
+                    if (!matches[i].empty() && matches[i] != line)
+                        return false;
+                    matches[i] = line;
+                }
+            }
+        }
+        return true;
+    };
+    for (const auto& t : kept)
+        if (!scan(t.user))
+            return {};
+    if (!scan(document))
+        return {};
+    std::string result = "Matching source lines:\n";
+    for (auto line : matches) {
+        if (line.empty())
+            return {};
+        result.append(line);
+        result += '\n';
+    }
+    return result;
+}
+
+} // namespace
+
+bool is_numbered_lookup(const ChatFormat& fmt, std::string_view text) {
+    return !lookup_question(fmt, text).empty();
+}
+
 PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
                      const std::vector<ChatTurn>& turns, const std::string& user_text, int n_ctx,
                      int n_predict, const TokenCounter& count) {
@@ -85,12 +162,31 @@ PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
         return budget_fits(*tokens, n_predict, n_ctx);
     };
 
+    // Enrich only after budgeting. Extra lines may never evict a turn or
+    // change the monotonicity of the binary search.
+    auto lookup = [&](size_t drop) {
+        const auto question = lookup_question(fmt, user_text);
+        if (question.empty())
+            return;
+        const std::vector<ChatTurn> kept(turns.begin() + static_cast<std::ptrdiff_t>(drop),
+                                         turns.end());
+        const auto document = user_text.substr(0, user_text.rfind('\n') + 1);
+        const auto lines = lookup_lines(question, kept, document);
+        auto prompt = fmt.render_prompt(
+            system, kept, document + std::string(question) + (lines.empty() ? "" : "\n" + lines));
+        const int tokens = count(prompt);
+        if (budget_fits(tokens, n_predict, n_ctx)) {
+            out.prompt = std::move(prompt);
+            out.n_tokens = tokens;
+        }
+    };
     // Dropping a turn can only shrink the prompt, so "fits" is monotone in |drop|
     // and the smallest fitting drop can be bisected. Walking one turn at a time
     // would tokenize once per dropped turn — fine for a handful, quadratic in
     // rendered bytes for a long conversation, and this runs on the turn's critical
     // path. Probe exponentially, then bisect: O(log n) tokenizations.
     if (fits_at(0, &out.prompt, &out.n_tokens)) {
+        lookup(0);
         out.fits = true;
         return out;
     }
@@ -140,6 +236,7 @@ PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
     out.prompt = std::move(probe_prompt);
     out.n_tokens = probe_tokens;
     out.dropped = static_cast<int>(hi);
+    lookup(hi);
     out.fits = true;
     return out;
 }
