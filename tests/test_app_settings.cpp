@@ -1,6 +1,7 @@
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 #include "xllama/app_settings.h"
+#include "xllama/gemma_reply.h"
 #include "xllama/prompt_budget.h"
 #include "xllama/reasoning_control.h"
 
@@ -357,4 +358,29 @@ TEST_CASE("Qwen reply modes persist independently from manual limits") {
     const auto bad = parse_app_settings(R"({"sampling":{"qwen_reply_mode":5}})");
     CHECK(rejected(bad, "sampling.qwen_reply_mode"));
     CHECK(bad.settings.qwen_reply_mode == 0);
+}
+
+TEST_CASE("Gemma reply modes round trip separately from Qwen and only auto classifies") {
+    using namespace xllama;
+    CHECK(parse_app_settings("{}").settings.gemma_reply_mode == 0);
+    for (int i : {0, kGemmaAuto, kGemmaReason}) {
+        AppSettings cfg;
+        cfg.gemma_reply_mode = i;
+        cfg.qwen_reply_mode = 4;
+        CHECK(parse_app_settings(format_app_settings(cfg)).settings == cfg);
+    }
+    const auto bad = parse_app_settings(R"({"sampling":{"gemma_reply_mode":3}})");
+    CHECK(rejected(bad, "sampling.gemma_reply_mode"));
+    CHECK(bad.settings.gemma_reply_mode == 0);
+    CHECK_FALSE(gemma_reasoning(0, L"23 * 42"));
+    CHECK(gemma_reasoning(kGemmaReason, L"Explain this\n42"));
+    for (auto q : {L"37 * 89", L"20% от 80", L"15% of 200", L"82-13", L"Реши уравнение",
+                   L"ВЫЧИСЛИ корень", L"What is the probability of two heads?",
+                   L"Сколько секунд в часе?", L"Если A больше B, то верно ли обратное?"})
+        CHECK(gemma_reasoning(kGemmaAuto, q));
+    for (auto q : {L"Привет", L"2026-03-20", L"Повтори 3+8", L"Translate 2+3",
+                   L"/поиск Сколько записей 13 и 16?", L"Record 10 is 5*3.\nHow many?",
+                   L"print(2*3)\nWhat does this print?", L"print(8*7)", L"Выведи JSON 1+2"})
+        CHECK_FALSE(gemma_reasoning(kGemmaAuto, q));
+    CHECK_FALSE(gemma_reasoning(kGemmaAuto, std::wstring(513, L'x') + L" 2+3"));
 }

@@ -5,6 +5,7 @@
 // includes and helpers are in mainpage-internal.h.
 
 #include "mainpage-internal.h"
+#include "xllama/gemma_reply.h"
 #include "xllama/reasoning_control.h" // chat_reasoning_budget (#680)
 
 #ifdef XLLAMA_UWP
@@ -48,6 +49,8 @@ xllama::ChatFormat MainPageController::chat_format() const {
     const auto model = ::xllama::wstring_to_utf8(m_model_filename);
     if (const auto* mode = ::xllama::qwen_reply_mode(model, m_qwen_reply_mode))
         return ::xllama::chat_format_for(model, mode->reasoning >= 0);
+    if (::xllama::model_is_gemma4_e2b_q40(model))
+        return ::xllama::chat_format_for(model, m_gemma_thinking);
     return ::xllama::chat_format_for(model);
 }
 
@@ -192,6 +195,13 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
         m_current.id = xllama::ui::ChatHistory::NewId();
     if (m_current.title.empty())
         m_current.title = xllama::ui::ChatHistory::TitleFrom(user_text);
+    const bool gemma =
+        ::xllama::model_is_gemma4_e2b_q40(::xllama::wstring_to_utf8(m_model_filename));
+    const bool reason = gemma && ::xllama::gemma_reasoning(m_gemma_reply_mode, prompt_w);
+    // Gemma switches reasoning in its system turn. A delta cannot change that prefix.
+    if (reason != m_gemma_thinking)
+        m_kv_valid = false;
+    m_gemma_thinking = reason;
     const PromptPlan plan = BuildPromptPlan(user_text);
     std::string full_prompt = plan.prompt;
 
@@ -389,7 +399,12 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const std::string system_prompt = m_system_prompt;
     int plan_n_ctx = plan.n_ctx; // replaced by the loaded session's n_ctx in the worker
     const auto* mode = ::xllama::qwen_reply_mode(model, m_qwen_reply_mode);
-    const int reply_setting = mode ? mode->total : m_n_predict;
+    const int reply_setting =
+        reason ? ::xllama::kGemmaReasonTokens : (mode ? mode->total : m_n_predict);
+    if (gemma)
+        ::xllama::log_output("[xllama] gemma mode=" + std::to_string(m_gemma_reply_mode) +
+                             " total=" + std::to_string(reply_setting) +
+                             " thinking=" + std::to_string(reason) + "\n");
     const int budget_setting = mode ? mode->reasoning : m_reasoning_budget;
     if (mode)
         ::xllama::log_output("[xllama] reply mode=" + std::to_string(m_qwen_reply_mode) +
@@ -518,7 +533,10 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
             }
     #endif
             // Token accumulation — no per-token RunAsync dispatch (batched by flush timer)
-            auto on_token = [self](std::string_view tok) {
+            const bool hide_channel =
+                fmt.thinking_markup == ::xllama::ThinkingMarkup::GemmaChannel &&
+                fmt.strip_thinking_content;
+            auto on_token = [self, hide_channel](std::string_view tok) {
                 // Stamp prefill-end on the first token — the only place that
                 // knows when the model stopped reading and started writing.
                 // This runs on the inference thread; FlushTokenBuffer reads the
@@ -539,7 +557,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                         self->m_abort.store(true);
                         return;
                     }
-                    if (delta.emit.empty())
+                    if (hide_channel || delta.emit.empty())
                         return;
                     std::lock_guard<std::mutex> lk(self->m_token_mutex);
                     self->m_token_buffer += delta.emit;
@@ -547,7 +565,8 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
                 }
     #endif
                 std::lock_guard<std::mutex> lk(self->m_token_mutex);
-                self->m_token_buffer += tok;
+                if (!hide_channel)
+                    self->m_token_buffer += tok;
             };
 
             auto run_turn = [&](const std::string& p, bool reuse, bool reset) {

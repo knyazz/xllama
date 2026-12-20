@@ -515,6 +515,19 @@ generation writes
 `diffuse-out.png`, `diffuse-result.csv` (per-stage timings) and a live
 `diffuse-progress.txt`; no cleanup is needed between runs.
 
+## Gemma 4 E2B Q4_0 reply modes
+
+Select Gemma 4 E2B Q4_0 in **Settings**, choose a mode under **Gemma · режим ответа**, then save.
+The choice is independent of Qwen3. **Быстрый** is the default and uses **Max new tokens**.
+**Авто** uses simple Russian and English cues for short arithmetic and logic questions.
+It can miss a task or reason unnecessarily. Multiline input stays fast.
+**Рассуждение** requests reasoning on every turn. Both reasoning paths share a total of 512
+tokens between thought and answer. A long thought can leave no answer. Only the final answer is displayed.
+The LAN API continues to use the request's reasoning controls.
+
+On the Russian keyboard, up and down move to the adjacent row with the D-pad or left stick.
+Horizontal navigation and leaving the letter and digit rows use the normal Xbox controls.
+
 ## Numbered lines in Gemma 4 E2B chat
 
 Gemma can look up numbered records automatically in plain chat and LAN chat.

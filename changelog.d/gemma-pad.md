@@ -1,3 +1,4 @@
 - Keep vertical gamepad navigation on adjacent Russian keyboard rows. Add opt-in Gemma 4 E2B GPU prefill and projection experiments on Xbox.
 - Add optional numbered line lookup in Gemma chat and experimental split-K global attention for decode.
 - Automatically match numbered records and Russian tickets in plain Gemma chat.
+- Add optional automatic and forced reasoning for Gemma 4 E2B Q4_0 chat and handle vertical Russian keyboard navigation directly.

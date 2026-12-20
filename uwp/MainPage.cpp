@@ -405,6 +405,30 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
         for (size_t i = 0; i < below.size(); ++i)
             below[i].XYFocusUp(above[russian_vertical_column(i, below.size(), above.size())]);
     }
+    // Route a vertical pad press to exactly one neighbouring row. Leave
+    // horizontal movement and exits to the dialog controls to XAML.
+    const auto move_vertical = [](Button const& start, bool up) {
+        const auto dest = up ? start.XYFocusUp() : start.XYFocusDown();
+        return dest && dest.as<Button>().Focus(FocusState::Keyboard);
+    };
+    for (const auto& keys : rows) {
+        for (const auto& key : keys) {
+            key.PreviewKeyDown(
+                [move_vertical](IInspectable const& sender,
+                                winrt::Windows::UI::Xaml::Input::KeyRoutedEventArgs const& e) {
+                    using VK = winrt::Windows::System::VirtualKey;
+                    const auto k = e.OriginalKey();
+                    const bool up =
+                        k == VK::Up || k == VK::GamepadDPadUp || k == VK::GamepadLeftThumbstickUp;
+                    const bool down = k == VK::Down || k == VK::GamepadDPadDown ||
+                                      k == VK::GamepadLeftThumbstickDown;
+                    if (e.Handled() || (!up && !down))
+                        return;
+                    if (move_vertical(sender.as<Button>(), up))
+                        e.Handled(true);
+                });
+        }
+    }
     auto controls = row();
     auto shift = button(controls, L"АБВ", 60);
     shift.Click([upper, letters](IInspectable const& sender, RoutedEventArgs const&) {
@@ -433,14 +457,26 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
     dialog.Title(winrt::box_value(L"Русская клавиатура"));
     #ifndef XLLAMA_STORE_SKU
     if (read_local_int("russian-focus-test.txt", 0) == 1) {
-        dialog.Opened([rows](auto const&, auto const&) {
+        // Opened can run before XAML has assigned initial focus. Probe only
+        // after layout and cancel the timer if the user dismisses the dialog.
+        DispatcherTimer probe;
+        probe.Interval(std::chrono::milliseconds(300));
+        dialog.Closed([probe](auto const&, auto const&) { probe.Stop(); });
+        dialog.Opened([probe](auto const&, auto const&) { probe.Start(); });
+        probe.Tick([rows, move_vertical](IInspectable const& sender, IInspectable const&) {
+            sender.as<DispatcherTimer>().Stop();
             using namespace winrt::Windows::UI::Xaml::Input;
             unsigned passed = 0;
+            unsigned direct = 0;
             auto check = [&](Button const& start, FocusNavigationDirection dir,
                              Button const& target) {
                 if (start.Focus(FocusState::Keyboard) && FocusManager::TryMoveFocus(dir) &&
                     FocusManager::GetFocusedElement() == target)
                     ++passed;
+                if (start.Focus(FocusState::Keyboard) &&
+                    move_vertical(start, dir == FocusNavigationDirection::Up) &&
+                    FocusManager::GetFocusedElement() == target)
+                    ++direct;
             };
             for (size_t r : {size_t{0}, size_t{2}}) {
                 for (size_t i = 0; i < rows[r].size(); ++i) {
@@ -451,6 +487,7 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
                 }
             }
             rows[1].front().Focus(FocusState::Keyboard);
+            log_output("[xllama] russian keyboard direct: " + std::to_string(direct) + "/22\n");
             log_output("[xllama] russian keyboard focus: " + std::to_string(passed) + "/22\n");
         });
     }

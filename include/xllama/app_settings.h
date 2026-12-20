@@ -94,6 +94,7 @@ struct AppSettings {
     bool train_on_lan_samples = false;
     SamplingOverrides sampling; // the user's own values; unset = the model's
     int qwen_reply_mode = 0;
+    int gemma_reply_mode = 0;
     int n_predict = kDefaultNPredict;
     // sampling.reasoning_budget in settings.json (#680): the most tokens a
     // thinking model spends in <think> per chat turn before the app closes the

@@ -433,6 +433,8 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // ModelSampling() resolves them the way the LAN API does (model_sampling.h).
     ::xllama::SamplingOverrides m_sampling;
     int m_qwen_reply_mode{0};
+    int m_gemma_reply_mode{0};
+    bool m_gemma_thinking{false};
     int m_n_predict{::xllama::kDefaultNPredict};
     // Settings reasoning_budget (#680): -1 = none. Applied per turn by
     // chat_reasoning_budget (reasoning_control.h).
