@@ -1368,9 +1368,10 @@ class LlamaSession final : public Session {
                 : m_gqa_prefill == 2 ? " gqa4panel"
                 : m_gqa_prefill      ? " gqa4"
                                      : "") +
-               (m_gqa_decode == 2 ? " gd4tile"
-                : m_gqa_decode    ? " gd4"
-                                  : "") +
+               (m_gqa_decode == 3   ? " mqa-window"
+                : m_gqa_decode == 2 ? " gd4tile"
+                : m_gqa_decode      ? " gd4"
+                                    : "") +
                (m_context_has_resident_flash_kv ? " resident_flash_kv=1" : "");
     }
 

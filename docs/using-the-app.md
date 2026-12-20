@@ -520,7 +520,7 @@ generation writes
 Select Gemma 4 E2B Q4_0 in **Settings**, choose a mode under **Gemma · режим ответа**, then save.
 The choice is independent of Qwen3. **Быстрый** is the default and uses **Max new tokens**.
 **Авто** uses simple Russian and English cues for short arithmetic and logic questions.
-It can miss a task or reason unnecessarily. Multiline input stays fast.
+It can miss a task or reason unnecessarily. Multiline input stays fast except for short Python output questions with a reverse slice. The model predicts the output without executing code.
 With the default system prompt, Auto also offers brief instructions to the model for selected short tasks such as extracting digits, spelling out numbers, forming short feminine adjectives, formatting lists and interpreting Python truth values and string replacements. Custom system prompts disable these hints. Selecting **Авто** also enables automatic choices in plain Gemma LAN chat when the client omits the system message and reasoning controls. Changing hints can require reprocessing chat history.
 **Рассуждение** requests reasoning on every turn. Both reasoning paths share a total of 512
 tokens between thought and answer. A long thought can leave no answer. Only the final answer is displayed.

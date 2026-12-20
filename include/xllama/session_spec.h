@@ -79,7 +79,7 @@ inline void configure_chat_gqa(SessionParams& sp, int prefill, int decode) {
                        !sp.rerank && !sp.resident_flash_kv;
     if (plain && sp.model_path == "gemma4-e2b-q40") {
         sp.gqa_prefill = prefill == 4 ? 4 : 0;
-        sp.gqa_decode = decode == 2 ? 2 : 0;
+        sp.gqa_decode = (decode == 2 || decode == 3) ? decode : 0;
         return;
     }
     const bool eligible = plain && sp.model_path == "qwen3-4b-q4km";

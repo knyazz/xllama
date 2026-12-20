@@ -329,6 +329,10 @@ TEST_CASE("Gemma MQA permits opt-in tiled decode only on the plain E2B Q4_0 prof
     }
     xllama::configure_chat_gqa(sp, 0, 2);
     CHECK(sp.gqa_decode == 2);
+    const auto global = sp;
+    xllama::configure_chat_gqa(sp, 0, 3);
+    CHECK(sp.gqa_decode == 3);
+    CHECK_FALSE(same_load(global, sp));
     CHECK_FALSE(same_load(base, sp));
     sp.kv_q8 = true;
     xllama::configure_chat_gqa(sp, 4, 2);

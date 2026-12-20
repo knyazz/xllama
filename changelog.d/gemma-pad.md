@@ -4,3 +4,4 @@
 - Add optional automatic and forced reasoning for Gemma 4 E2B Q4_0 chat and handle vertical Russian keyboard navigation directly.
 - Refine Gemma Auto for short Russian and Python tasks and allow experimental 16K MQA prefill.
 - Extend optional Gemma Auto to plain LAN chat and refine short Russian and Python tasks.
+- Add experimental tiled CPU attention for Gemma local windows and 24K MQA support. Refine Auto for Python slices and replacements.

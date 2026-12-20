@@ -29,10 +29,19 @@ inline std::wstring gemma_lower(std::wstring_view text) {
 inline bool gemma_reasoning(int mode, std::wstring_view text) {
     if (mode != kGemmaAuto)
         return mode == kGemmaReason;
-    if (text.empty() || text.size() > 512 || text.find_first_of(L"\n`") != text.npos)
+    if (text.empty() || text.size() > 512 || text.find(L'`') != text.npos)
         return false;
     const auto q = gemma_lower(text);
     const auto has = [&](std::wstring_view part) { return q.find(part) != q.npos; };
+    // Allow a short Python output question to include the example on
+    // its own line. Never run the code. A reverse slice needs index tracking.
+    if (has(L"python") && has(L"print(") && has(L"::-") &&
+        (has(L"выведет") || has(L"output") || has(L"what does")) && !has(L"json") &&
+        !has(L"переведи") && !has(L"translate") && !has(L"повтори") && !has(L"repeat") &&
+        q.find(L'\n') == q.rfind(L'\n'))
+        return true;
+    if (has(L"\n"))
+        return false;
     for (auto skip :
          {L"/поиск ", L"/find ", L"заявк", L"записей ", L"записи ", L"record ", L"records ",
           L"json", L"переведи", L"print(", L"python ", L"повтори", L"translate ", L"repeat "})
@@ -87,8 +96,12 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
                "yes/no answers use lowercase.";
     if (reasoning)
         return {};
-    if (has(L"python") && has(L".replace(") &&
-        (has(L"выведет") || has(L"output") || has(L"print(")))
+    // Keep the character example away from substring and count-limited replacements.
+    const auto replace = q.find(L".replace(");
+    const auto args = replace == q.npos ? std::wstring_view{} : text.substr(replace + 9);
+    const bool simple = args.size() >= 5 && (args[0] == L'"' || args[0] == L'\'') &&
+                        args[2] == args[0] && args[3] == L',' && args.rfind(L',') == 3;
+    if (has(L"python") && simple && (has(L"выведет") || has(L"output") || has(L"print(")))
         return " Метод строки replace заменяет только первый аргумент вторым. Например, "
                "\"дом\".replace(\"о\",\"ы\") даёт дым. Оставь остальные символы на своих местах.";
     if (has(L"python") && has(L"bool(") && (has(L"выведет") || has(L"output") || has(L"print(")))

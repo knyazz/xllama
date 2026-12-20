@@ -415,3 +415,14 @@ TEST_CASE("Gemma LAN Auto respects explicit choices and structured replies") {
                       R"({"reasoning_budget_tokens":100})"})
         CHECK_FALSE(gemma_lan_auto_allowed(read_reasoning_fields(body), false, ""));
 }
+
+TEST_CASE("Gemma Auto reasons about reverse strides and limits character hints") {
+    using namespace xllama;
+    const auto code = L"What does Python output?\nprint('xyz'[::-1])";
+    CHECK(gemma_reasoning(kGemmaAuto, code));
+    CHECK_FALSE(gemma_reasoning(0, code));
+    CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Переведи: что выведет Python print(s[::-2])"));
+    CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output\nprint(s[::-2])\nprint(0)"));
+    CHECK(gemma_task_hint(L"Python output: print('abc'.replace('ab','c'))", false).empty());
+    CHECK(gemma_task_hint(L"Python output: print('aba'.replace('a','c',1))", false).empty());
+}

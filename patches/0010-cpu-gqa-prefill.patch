@@ -10,15 +10,16 @@ index dc6453c..b6ffa4b 100644
 +    GGML_BACKEND_API uint64_t ggml_cpu_gqa_decode_count(void);
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index d62a631..93c06c7 100644
+index d62a631..c71bc3d 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -2528,2 +2528,8 @@ extern "C" {
+@@ -2528,2 +2528,9 @@ extern "C" {
 
 +    // Set on the graph node before planning, never on a live compute plan.
 +    GGML_API void ggml_flash_attn_ext_set_gqa_prefill(struct ggml_tensor * a, int mode);
 +    GGML_API void ggml_flash_attn_ext_enable_gqa_prefill(struct ggml_tensor * a);
 +    GGML_API void ggml_flash_attn_ext_enable_gqa_decode(struct ggml_tensor * a);
++    GGML_API void ggml_flash_attn_ext_enable_mqa_windows(struct ggml_tensor * a);
 +    GGML_API void ggml_flash_attn_ext_enable_gqa_tiled(struct ggml_tensor * a);
 +
      GGML_API void ggml_flash_attn_ext_add_sinks(
@@ -63,7 +64,7 @@ index 642f3b4..7e5a11d 100644
 +                        size_t prefill = sizeof(float)*(qt*DK + 2*qt*GGML_FA_TILE_KV + qt*DV + GGML_FA_TILE_KV*DV + GGML_FA_TILE_KV*DK)*n_tasks;
 
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 85e1701..218f03d 100644
+index 85e1701..09dc056 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11,2 +11,3 @@
@@ -92,9 +93,9 @@ index 85e1701..218f03d 100644
 +    memcpy(&scale, dst->op_params, sizeof(scale));
 +    const auto convert = ggml_get_type_traits_cpu(GGML_TYPE_F16)->from_float;
 +    // Four queries share a KV head in Qwen. Both groups share head zero in Gemma.
-+    static_assert(Width == 128 || (Width == 512 && Tiled), "unexpected decode layout");
-+    for (int group = 0; group < (Width == 512 ? 2 : 8); ++group) {
-+        const int kv = Width == 512 ? 0 : group;
++    static_assert(Width == 128 || ((Width == 256 || Width == 512) && Tiled), "unexpected decode layout");
++    for (int group = 0; group < (Width == 128 ? 8 : 2); ++group) {
++        const int kv = Width == 128 ? group : 0;
 +        alignas(64) ggml_fp16_t query[4][Width], acc[4][Width] = {};
 +#if defined(__AVX2__) && defined(__F16C__) && !defined(__AVX512F__)
 +        __m256 expanded[4][Width/8];
@@ -438,7 +439,7 @@ index 85e1701..218f03d 100644
 +    // These shapes must never enter the Qwen four-head CPU packing path.
 +    const bool gemma = (neq0 == 256 || neq0 == 512) && neq2 == 8 && neq3 == 1 &&
 +                       nek0 == neq0 && nev0 == neq0 && nek2 == 1 && nev2 == 1 &&
-+                       nek3 == 1 && nev3 == 1 && nek1 == nev1 && nek1 <= 16384 &&
++                       nek3 == 1 && nev3 == 1 && nek1 == nev1 && nek1 <= 24576 &&
 +                       q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
 +                       !dst->src[4] && dst->op_params[1] == 0 && dst->op_params[2] == 0 &&
 +                       dst->op_params[4] == 0 && dst->src[3] && dst->src[3]->ne[2] == 1 &&
@@ -482,17 +483,25 @@ index 85e1701..218f03d 100644
          const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
 +        const auto * mask = dst->src[3];
 
-@@ -9479,3 +9814,21 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9479,3 +9814,29 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
 -        if (ic_start < nek1) {
-+        if (ic_start < nek1 && gemma && neq0 == 512 && nek1 >= 2048 &&
-+            dst->op_params[6] == 2 && mask->type == GGML_TYPE_F16 &&
++        // Mode 3 adds the 256-wide sliding window. Respect its mask even
++        // when an entire worker chunk precedes the visible window.
++        const bool tiled_mqa = (neq0 == 512 && nek1 >= 2048 &&
++                               (dst->op_params[6] == 2 || dst->op_params[6] == 3)) ||
++                               (neq0 == 256 && dst->op_params[6] == 3);
++        if (ic_start < nek1 && gemma && tiled_mqa && mask->type == GGML_TYPE_F16 &&
 +            mask->nb[0] == sizeof(ggml_fp16_t) && mask->ne[0] >= nek1 &&
 +            q->nb[0] == sizeof(float) && k->nb[0] == sizeof(ggml_fp16_t) && v->nb[0] == sizeof(ggml_fp16_t)) {
 +            if (ith == 0) {
 +                gqa_decode_count.fetch_add(1, std::memory_order_relaxed);
 +            }
-+            ggml_gqa_decode_chunk<true, 512>(dst, ic_start, ic_end, chunk_partials, partial_stride);
++            if (neq0 == 256) {
++                ggml_gqa_decode_chunk<true, 256>(dst, ic_start, ic_end, chunk_partials, partial_stride);
++            } else {
++                ggml_gqa_decode_chunk<true, 512>(dst, ic_start, ic_end, chunk_partials, partial_stride);
++            }
 +        } else if (ic_start < nek1 && (dst->op_params[6] == 1 || dst->op_params[6] == 2) && ggml_gqa_layout(dst) &&
 +            (!mask || (mask->type == GGML_TYPE_F16 && mask->nb[0] == sizeof(ggml_fp16_t) && mask->ne[0] >= nek1))) {
 +            if (ith == 0) {
@@ -505,12 +514,12 @@ index 85e1701..218f03d 100644
 +            }
 +        } else if (ic_start < nek1) {
              for (int64_t q_head = 0; q_head < neq2; q_head++) {
-@@ -9541,3 +9894,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9541,3 +9902,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
              if (use_tiled) {
 -                ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
 +                ggml_compute_forward_flash_attn_ext_tiled<1>(params, dst, ir0, ir1);
              } else {
-@@ -9549,2 +9902,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9549,2 +9910,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
      }
 +    if (dst->op_params[5] == 3 && offload) {
 +        ggml_barrier(params->threadpool);
@@ -521,11 +530,16 @@ index 85e1701..218f03d 100644
 +    }
  }
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 5d8449a..81a2b3f 100644
+index 5d8449a..1a99f94 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -5622,2 +5622,22 @@ void ggml_flash_attn_ext_set_n_kv_max(
+@@ -5622,2 +5622,27 @@ void ggml_flash_attn_ext_set_n_kv_max(
 
++void ggml_flash_attn_ext_enable_mqa_windows(struct ggml_tensor * a) {
++    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
++    ggml_set_op_params_i32(a, 6, 3);
++}
++
 +void ggml_flash_attn_ext_enable_gqa_tiled(struct ggml_tensor * a) {
 +    GGML_ASSERT(a->op == GGML_OP_FLASH_ATTN_EXT);
 +    ggml_set_op_params_i32(a, 6, 2);
@@ -580,12 +594,14 @@ index 0c260f7..769bb15 100644
 +    uint8_t xllama_gqa_decode;
      bool kv_unified;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index cffd083..801d4c8 100644
+index cffd083..17acc1f 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3014,2 +3014,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3014,2 +3014,12 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
-+        if (cparams.xllama_gqa_decode == 2) {
++        if (cparams.xllama_gqa_decode == 3) {
++            ggml_flash_attn_ext_enable_mqa_windows(cur);
++        } else if (cparams.xllama_gqa_decode == 2) {
 +            ggml_flash_attn_ext_enable_gqa_tiled(cur);
 +        } else if (cparams.xllama_gqa_decode == 1) {
 +            ggml_flash_attn_ext_enable_gqa_decode(cur);
