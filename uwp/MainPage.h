@@ -33,6 +33,7 @@
     #include <mutex>
     #include <optional>
     #include <string>
+    #include <string_view>
     #include <vector>
 
     // GUI dictation (ADR 0016 §7): transcription needs ORT GenAI, and the Store
@@ -168,7 +169,8 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
         double chars_per_token = 0.0;
         int estimated_tokens = 0;
     };
-    PromptPlan BuildPromptPlan(const std::string& user_text) const;
+    PromptPlan BuildPromptPlan(const std::string& user_text,
+                               const std::string& system_prompt) const;
     // Only the new turn's tokens, appended to the reused KV cache.
     std::string BuildDeltaPrompt(const std::string& user_text) const;
     // Per-architecture chat template for the current model (ChatML default, Gemma, ...).
@@ -435,6 +437,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     int m_qwen_reply_mode{0};
     int m_gemma_reply_mode{0};
     bool m_gemma_thinking{false};
+    std::string_view m_gemma_hint{};
     int m_n_predict{::xllama::kDefaultNPredict};
     // Settings reasoning_budget (#680): -1 = none. Applied per turn by
     // chat_reasoning_budget (reasoning_control.h).

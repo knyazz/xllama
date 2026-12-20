@@ -384,3 +384,19 @@ TEST_CASE("Gemma reply modes round trip separately from Qwen and only auto class
         CHECK_FALSE(gemma_reasoning(kGemmaAuto, q));
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, std::wstring(513, L'x') + L" 2+3"));
 }
+
+TEST_CASE("Gemma hints distinguish task types and avoid documents and explicit formatting") {
+    using namespace xllama;
+    for (auto q : {L"Напиши число 350 словами", L"Что внутри кавычек «Москва»?",
+                   L"Выведи первые 2 цифры 5643", L"Python output: print(bool(''))",
+                   L"По возрастанию через точку с запятой без пробелов: 10 5 3"})
+        CHECK_FALSE(gemma_task_hint(q, false).empty());
+    for (auto q : {L"Что нового?", L"Напиши число словами ЗАГЛАВНЫМИ", L"Как работает bool()?",
+                   L"Переведи: внутри кавычек", L"Заметка\nПервые 3 цифры, только",
+                   L"/поиск только последние цифры", L"Верни JSON с числом словами"})
+        CHECK(gemma_task_hint(q, false).empty());
+    CHECK(gemma_task_hint(std::wstring(513, L'x') + L" внутри кавычек", false).empty());
+    CHECK_FALSE(gemma_task_hint(L"Какой день недели через 8 дней?", true).empty());
+    CHECK(gemma_task_hint(L"Кто выше всех?", true).empty());
+    CHECK(gemma_task_hint(L"13 * 17", false).empty());
+}

@@ -11,13 +11,7 @@ inline constexpr int kGemmaAuto = 1;
 inline constexpr int kGemmaReason = 2;
 inline constexpr int kGemmaReasonTokens = 512;
 
-// A conservative UI hint for short questions. Never inspect previous turns,
-// documents, or code for incidental arithmetic. The user can override it.
-inline bool gemma_reasoning(int mode, std::wstring_view text) {
-    if (mode != kGemmaAuto)
-        return mode == kGemmaReason;
-    if (text.empty() || text.size() > 512 || text.find_first_of(L"\n`") != text.npos)
-        return false;
+inline std::wstring gemma_lower(std::wstring_view text) {
     std::wstring q(text);
     for (auto& ch : q) {
         if (ch >= L'А' && ch <= L'Я')
@@ -25,6 +19,17 @@ inline bool gemma_reasoning(int mode, std::wstring_view text) {
         else if (ch >= L'A' && ch <= L'Z')
             ch = static_cast<wchar_t>(ch - L'A' + L'a');
     }
+    return q;
+}
+
+// A conservative UI hint for short questions. Never inspect previous turns,
+// documents, or code for incidental arithmetic. The user can override it.
+inline bool gemma_reasoning(int mode, std::wstring_view text) {
+    if (mode != kGemmaAuto)
+        return mode == kGemmaReason;
+    if (text.empty() || text.size() > 512 || text.find_first_of(L"\n`") != text.npos)
+        return false;
+    const auto q = gemma_lower(text);
     const auto has = [&](std::wstring_view part) { return q.find(part) != q.npos; };
     for (auto skip :
          {L"/поиск ", L"/find ", L"заявк", L"записей ", L"записи ", L"record ", L"records ",
@@ -62,5 +67,41 @@ inline bool gemma_reasoning(int mode, std::wstring_view text) {
         }
     }
     return false;
+}
+
+// Short task hints only for the stock system prompt in Auto. Never insert
+// user input into the system turn or rewrite the generated answer.
+inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) {
+    if (text.empty() || text.size() > 512 || text.find(L'`') != text.npos)
+        return {};
+    const auto q = gemma_lower(text);
+    const auto has = [&](std::wstring_view part) { return q.find(part) != q.npos; };
+    if (has(L"объясни") || has(L"с пояснениями") || has(L"json") || has(L"/поиск ") ||
+        has(L"/find ") || has(L"переведи") || has(L"translate ") || has(L"заглавн") ||
+        has(L"прописны") || has(L"uppercase"))
+        return {};
+    if (reasoning && (has(L"да/нет") || has(L"да или нет") || has(L"день недели")))
+        return " Keep reasoning brief. Use only the essential steps. For Russian common nouns and "
+               "yes/no answers use lowercase.";
+    if (reasoning)
+        return {};
+    if (has(L"python") && has(L"bool(") && (has(L"выведет") || has(L"output") || has(L"print(")))
+        return " In Python, bool of any nonempty string is True, regardless of its contents.";
+    if (has(L"\n"))
+        return {};
+    if (has(L"внутри кавычек") && !has(L"с кавычками"))
+        return " Извлекай содержимое без внешних кавычек, точно сохраняя внутренний текст. "
+               "Например, «Дом!» → Дом!";
+    if (!has(L"сколько") && !has(L"сумм") && has(L"цифр") && (has(L"последни") || has(L"первы")) &&
+        (has(L"только") || has(L"выведи") || has(L"извлеки")))
+        return " Извлеки ровно указанное количество символов с нужного края. Например, последние 3 "
+               "цифры 123456 → 456.";
+    if (has(L"точку с запятой") && has(L"возрастани"))
+        return " Точка с запятой обозначается символом «;». Пример сортировки по возрастанию: 9 2 "
+               "3 → 2;3;9.";
+    if (has(L"словами") && has(L"число ") && (has(L"напиши") || has(L"запиши")) &&
+        !has(L"с точкой") && !has(L"с большой"))
+        return " Запиши числительное словами со строчной буквы, без точки.";
+    return {};
 }
 } // namespace xllama

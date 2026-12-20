@@ -13,7 +13,8 @@
 namespace xllama {
 
 MainPageController::PromptPlan
-MainPageController::BuildPromptPlan(const std::string& user_text) const {
+MainPageController::BuildPromptPlan(const std::string& user_text,
+                                    const std::string& system_prompt) const {
     // The whole conversation, oldest first, as (user, assistant) exchanges plus
     // the new user_text. What fits n_ctx is fit_prompt's decision, in the worker,
     // in tokens: a chars-per-token estimate may size the prompt for routing but
@@ -29,7 +30,7 @@ MainPageController::BuildPromptPlan(const std::string& user_text) const {
         }
     }
     plan.chars_per_token = ::xllama::chars_per_token_for_role(role);
-    std::size_t chars = m_system_prompt.size() + user_text.size();
+    std::size_t chars = system_prompt.size() + user_text.size();
     for (size_t i = 0; i < m_current.messages.size(); ++i) {
         if (m_current.messages[i].role != xllama::ui::MessageRole::User)
             continue;
@@ -41,7 +42,7 @@ MainPageController::BuildPromptPlan(const std::string& user_text) const {
         plan.turns.push_back({m_current.messages[i].content, std::move(assistant)});
     }
     plan.estimated_tokens = ::xllama::estimate_tokens_from_chars(chars, plan.chars_per_token);
-    plan.prompt = chat_format().render_prompt(m_system_prompt, plan.turns, user_text);
+    plan.prompt = chat_format().render_prompt(system_prompt, plan.turns, user_text);
     return plan;
 }
 
@@ -198,11 +199,18 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     const bool gemma =
         ::xllama::model_is_gemma4_e2b_q40(::xllama::wstring_to_utf8(m_model_filename));
     const bool reason = gemma && ::xllama::gemma_reasoning(m_gemma_reply_mode, prompt_w);
-    // Gemma switches reasoning in its system turn. A delta cannot change that prefix.
-    if (reason != m_gemma_thinking)
+    const auto hint = gemma && m_gemma_reply_mode == ::xllama::kGemmaAuto &&
+                              m_system_prompt == ::xllama::kDefaultSystemPrompt
+                          ? ::xllama::gemma_task_hint(prompt_w, reason)
+                          : std::string_view{};
+    std::string system_prompt = m_system_prompt;
+    system_prompt.append(hint);
+    // Both reasoning and task hints change the system turn. A delta cannot replace it.
+    if (reason != m_gemma_thinking || hint != m_gemma_hint)
         m_kv_valid = false;
     m_gemma_thinking = reason;
-    const PromptPlan plan = BuildPromptPlan(user_text);
+    m_gemma_hint = hint;
+    const PromptPlan plan = BuildPromptPlan(user_text, system_prompt);
     std::string full_prompt = plan.prompt;
 
     // Is the base model a GGUF (llama.cpp backend)? On Xbox llama.cpp is CPU-only
@@ -388,7 +396,7 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     // block render_prompt puts before the first user turn. Rendered here
     // (m_system_prompt is UI-thread state) and tokenized per turn in the
     // worker, where the session is available.
-    const std::string sys_prefix = fmt.render_system_prefix(m_system_prompt);
+    const std::string sys_prefix = fmt.render_system_prefix(system_prompt);
 
     // #170b: the snapshot to try when this conversation's KV is not resident.
     const std::string kv_path = kv_reuse ? kv_store().path_for(m_current.id) : std::string();
@@ -396,7 +404,6 @@ bool MainPageController::StartInference(std::wstring const& prompt_w) {
     // Copies for the worker: the surviving turns and the numbers fit_prompt needs.
     // m_system_prompt / m_n_predict are UI-thread state, read here.
     const std::vector<::xllama::ChatTurn> plan_turns = plan.turns;
-    const std::string system_prompt = m_system_prompt;
     int plan_n_ctx = plan.n_ctx; // replaced by the loaded session's n_ctx in the worker
     const auto* mode = ::xllama::qwen_reply_mode(model, m_qwen_reply_mode);
     const int reply_setting =

@@ -101,6 +101,11 @@ bool stop_after(Gpu& g, D3d12InitStage stage) {
 struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 mib = 1ull << 20;
     static constexpr UINT64 offsets[] = {0, 8 * mib, 16 * mib, 40 * mib, 64 * mib};
+    static constexpr UINT mqa_keys = 16384;
+    static constexpr UINT64 scratch_bytes = offsets[4] + mqa_keys * 512ull * sizeof(std::uint16_t);
+    // MQA has one KV head with at most 512 half-precision elements per row.
+    static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[3] - offsets[2]);
+    static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[4] - offsets[3]);
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
     ComPtr<ID3D12PipelineState> local_mqa, global_mqa, partial, merge;
@@ -142,7 +147,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
         hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
         scratch = d3d12c::create_buffer_props(
-            device.Get(), 76 * mib, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            device.Get(), scratch_bytes, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "prefill", &err);
         void* ptr = nullptr;
         if (!scratch || FAILED(scratch->Map(0, nullptr, &ptr)))
@@ -221,9 +226,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         if ((!mqa && dim != 128) || q->ne[2] != heads || k->ne[2] != kv_heads ||
             v->ne[2] != kv_heads || k->ne[0] != dim || v->ne[0] != dim || v->ne[1] != keys ||
             !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
-            mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || !n || (n == 1 && dim != 512) ||
-            n > 512 || !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride ||
-            q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2) {
+            mask->ne[1] < n || !keys || keys > (mqa ? mqa_keys : 12288u) || keys % 64 || !n ||
+            (n == 1 && dim != 512) || n > 512 || !ggml_is_contiguous(dst) ||
+            ggml_nbytes(dst) != n * stride || q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
         }
@@ -299,9 +304,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             cl->SetComputeRootUnorderedAccessView(2 + i,
                                                   scratch->GetGPUVirtualAddress() + offsets[i]);
         if (decode) {
-            // The first 4096 floats hold the final result. Even 192 tiles
+            // The first 4096 floats hold the final result. Even 256 tiles
             // of 8 x 514 floats fit in the remaining space before Q.
-            static_assert((4096 + 192 * 8 * 514) * sizeof(float) <= offsets[1]);
+            static_assert((4096 + (mqa_keys / 64) * 8 * 514) * sizeof(float) <= offsets[1]);
             cl->Dispatch(heads, keys / 64, 1);
             D3D12_RESOURCE_BARRIER barrier{};
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
