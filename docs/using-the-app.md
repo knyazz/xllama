@@ -517,6 +517,13 @@ generation writes
 
 ## Numbered lines in Gemma 4 E2B chat
 
+Gemma can look up numbered records automatically in plain chat and LAN chat.
+For example, paste lines starting with `Record 23` and `Record 17`, then ask
+`Give the values for records 17 and 23.` on the last line. For lines starting
+with `Заявка 23` and `Заявка 17`, try `Укажи коды заявок 17 и 23.`
+The automatic mode recognizes specific wording and matches the record type.
+Use the explicit command for other layouts or wording.
+
 Put `/find What are the values for 23 and 17?` on the last line of a plain chat message.
 The Russian spelling is `/поиск Какие значения у 23 и 17?`. This also works in plain LAN chat.
 The app looks for the first decimal number on each line in the retained user messages and

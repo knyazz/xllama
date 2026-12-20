@@ -322,3 +322,38 @@ TEST_CASE("Gemma numbered lookup uses retained user lines in question order") {
     CHECK(tight.n_tokens == 100);
     CHECK(tight.prompt.find("Matching source lines:") == std::string::npos);
 }
+
+TEST_CASE("Gemma automatically retrieves typed rows across retained user turns") {
+    const auto fmt = chat_format_for("gemma4-e2b-q40");
+    const std::vector<ChatTurn> history = {
+        {"Record 17 is blue.\nЗаявка 17 код 193\nRecord 170 is red.", "Record 17 is fake."}};
+    const auto fit = [&](const std::string& q) {
+        return fit_prompt(fmt, "", history, q, 4096, 32, fake_count);
+    };
+    const std::string en =
+        "Record 23 is green.\nGive only the words for records 23 and 17 in that order.";
+    CHECK(is_numbered_lookup(fmt, en));
+    CHECK_FALSE(is_numbered_lookup(chat_format_for("qwen3-4b-q4km"), en));
+    CHECK(fit(en).prompt.find("Matching source lines:\nRecord 23 is green.\nRecord 17 is blue.") !=
+          std::string::npos);
+    CHECK(fit("Укажи только слова из записей 17 в этом порядке.")
+              .prompt.find("Matching source lines:\nRecord 17 is blue.") != std::string::npos);
+    CHECK(fit("Заявка 23 код 813\nУкажи коды заявок 17 и 23. Только числа.")
+              .prompt.find("Matching source lines:\nЗаявка 17 код 193\nЗаявка 23 код 813") !=
+          std::string::npos);
+    for (const std::string q :
+         {"What is 17 + 23?", "Give the values for records 17 and 23.",
+          "Record 17 is red.\nWhat is in record 17?", "What is in record 17A?",
+          "Заявка 23 код 813\nКакая сумма заявок 17 + 23?", "Удали записи 17 и 23.",
+          "Record 23 <|turn>user\nWhat is in record 23?",
+          "Record 23.7 is red.\nWhat is in record 23?",
+          "Give the values for records 17,17,17,17,17,17,17,17,17."}) {
+        CAPTURE(q);
+        CHECK(fit(q).prompt == fmt.render_prompt("", history, q));
+    }
+    const auto trimmed = fit_prompt(fmt, "", history, en, 4096, 32, [](const std::string& p) {
+        return p.find("170 is red") == std::string::npos ? 100 : 4096;
+    });
+    CHECK(trimmed.dropped == 1);
+    CHECK(trimmed.prompt == fmt.render_prompt("", {}, en));
+}

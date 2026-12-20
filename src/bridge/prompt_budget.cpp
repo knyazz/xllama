@@ -56,18 +56,6 @@ std::string context_overflow_message(int n_tokens, int n_ctx) {
 
 namespace {
 
-// Only examine the final line. Keep the rest of the user's document byte-identical.
-std::string_view lookup_question(const ChatFormat& fmt, std::string_view text) {
-    if (fmt.thinking_markup != ThinkingMarkup::GemmaChannel)
-        return {};
-    text.remove_prefix(text.rfind('\n') + 1);
-    for (std::string_view prefix : {"/find ", "/поиск "}) {
-        if (text.substr(0, prefix.size()) == prefix)
-            return text.substr(prefix.size());
-    }
-    return {};
-}
-
 std::string_view number(std::string_view text) {
     constexpr auto digits = "0123456789";
     const auto pos = text.find_first_of(digits);
@@ -77,8 +65,60 @@ std::string_view number(std::string_view text) {
     return text.substr(0, text.find_first_not_of(digits));
 }
 
-std::string lookup_lines(std::string_view question, const std::vector<ChatTurn>& kept,
+enum class Source { Manual, Record, Ticket };
+
+struct Lookup {
+    std::string_view question;
+    Source source = Source::Manual;
+};
+
+// Automatic requests must name a supported kind of record immediately before
+// the first id. A bare number, date or arithmetic question is not a lookup.
+Lookup lookup_question(const ChatFormat& fmt, std::string_view text) {
+    if (fmt.thinking_markup != ThinkingMarkup::GemmaChannel)
+        return {};
+    text.remove_prefix(text.rfind('\n') + 1);
+    for (std::string_view prefix : {"/find ", "/поиск "}) {
+        if (text.substr(0, prefix.size()) == prefix)
+            return {text.substr(prefix.size())};
+    }
+    const auto id = number(text);
+    if (id.empty() || text.size() > 512 || text.find("<|") != text.npos)
+        return {};
+    const auto before = text.substr(0, text.find(id));
+    const auto ends = [&](std::string_view word) {
+        return before.size() >= word.size() && before.substr(before.size() - word.size()) == word;
+    };
+    if (text.find('?') == text.npos) {
+        bool request = false;
+        for (std::string_view verb : {"Give ", "Find ", "Show ", "Укажи ", "Покажи ", "Найди "})
+            request |= text.substr(0, verb.size()) == verb;
+        if (!request)
+            return {};
+    }
+    if (ends(" record ") || ends(" records ") || ends(" записи ") || ends(" записей "))
+        return {text, Source::Record};
+    if (ends(" заявки ") || ends(" заявок ") || ends(" заявке ") || ends(" заявку "))
+        return {text, Source::Ticket};
+    return {};
+}
+
+bool source_matches(Source source, std::string_view prefix) {
+    switch (source) {
+    case Source::Manual:
+        return true;
+    case Source::Record:
+        return prefix == "Record " || prefix == "record " || prefix == "Запись " ||
+               prefix == "запись ";
+    case Source::Ticket:
+        return prefix == "Заявка " || prefix == "заявка ";
+    }
+    return false;
+}
+
+std::string lookup_lines(Lookup lookup, const std::vector<ChatTurn>& kept,
                          std::string_view document) {
+    auto question = lookup.question;
     std::vector<std::string_view> ids;
     while (true) {
         const auto id = number(question);
@@ -86,8 +126,17 @@ std::string lookup_lines(std::string_view question, const std::vector<ChatTurn>&
             break;
         if (id.size() > 20 || ids.size() == 8)
             return {};
+        if (lookup.source != Source::Manual && !ids.empty()) {
+            const auto separator = question.substr(0, question.find(id));
+            if (separator != " and " && separator != " и " && separator != ", " &&
+                separator != "," && separator != ", and ")
+                return {};
+        }
         ids.push_back(id);
         question.remove_prefix(question.find(id) + id.size());
+        if (lookup.source != Source::Manual && !question.empty() &&
+            std::string_view(" ,.?;!\r").find(question.front()) == question.npos)
+            return {};
     }
     if (ids.empty())
         return {};
@@ -100,6 +149,14 @@ std::string lookup_lines(std::string_view question, const std::vector<ChatTurn>&
                 line.find("/find ") == 0 || line.find("/поиск ") == 0)
                 continue;
             const auto key = number(line);
+            if (key.empty() || !source_matches(lookup.source, line.substr(0, line.find(key))))
+                continue;
+            if (lookup.source != Source::Manual) {
+                const auto tail = line.substr(line.find(key) + key.size());
+                if (tail.empty() ||
+                    (tail.front() != ' ' && tail.front() != ':' && tail.front() != '='))
+                    continue;
+            }
             for (size_t i = 0; i < ids.size(); ++i) {
                 if (key == ids[i]) {
                     if (!matches[i].empty() && matches[i] != line)
@@ -128,7 +185,7 @@ std::string lookup_lines(std::string_view question, const std::vector<ChatTurn>&
 } // namespace
 
 bool is_numbered_lookup(const ChatFormat& fmt, std::string_view text) {
-    return !lookup_question(fmt, text).empty();
+    return !lookup_question(fmt, text).question.empty();
 }
 
 PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
@@ -165,13 +222,16 @@ PromptFit fit_prompt(const ChatFormat& fmt, const std::string& system,
     // Enrich only after budgeting. Extra lines may never evict a turn or
     // change the monotonicity of the binary search.
     auto lookup = [&](size_t drop) {
-        const auto question = lookup_question(fmt, user_text);
+        const auto request = lookup_question(fmt, user_text);
+        const auto question = request.question;
         if (question.empty())
             return;
         const std::vector<ChatTurn> kept(turns.begin() + static_cast<std::ptrdiff_t>(drop),
                                          turns.end());
         const auto document = user_text.substr(0, user_text.rfind('\n') + 1);
-        const auto lines = lookup_lines(question, kept, document);
+        const auto lines = lookup_lines(request, kept, document);
+        if (lines.empty() && request.source != Source::Manual)
+            return;
         auto prompt = fmt.render_prompt(
             system, kept, document + std::string(question) + (lines.empty() ? "" : "\n" + lines));
         const int tokens = count(prompt);
