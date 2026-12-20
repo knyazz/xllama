@@ -1,0 +1,135 @@
+// Copyright (c) 2024 Gianluca Mazza
+// SPDX-License-Identifier: MIT
+
+// Gemma E2B: eight query heads share one K/V head. Stage one 128-wide
+// feature slice at a time to keep both head widths within the LDS budget.
+#define SLICES (HEAD_DIM / 128)
+cbuffer Params : register(b0) {
+    uint keys;
+    float scale;
+};
+RWStructuredBuffer<float4> Y : register(u0);
+RWStructuredBuffer<float4> Q : register(u1);
+RWByteAddressBuffer K : register(u2);
+RWByteAddressBuffer V : register(u3);
+RWByteAddressBuffer Mask : register(u4);
+
+groupshared float4 queries[16 * 33];
+groupshared uint2 tile[32 * 33];
+groupshared float score[16 * 33];
+groupshared float partial[128];
+groupshared float maxima[16];
+groupshared float carry[16];
+groupshared float denom[16];
+
+float4 unpack4(uint2 bits) {
+    return f16tof32(uint4(bits.x, bits.x >> 16, bits.y, bits.y >> 16) & 65535);
+}
+
+[numthreads(128, 1, 1)]
+void CSMain(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
+    uint start = group.y * 16;
+    uint col = t % 32;
+    uint stripe = t / 32;
+    float4 result[SLICES * 4];
+    [unroll] for (uint j = 0; j < SLICES * 4; ++j)
+        result[j] = 0;
+    const float floorScore = -3.402823466e38f;
+    float maximum = floorScore;
+    float total = 0;
+    for (uint base = 0; base < keys; base += 32) {
+        precise float4 dots = 0;
+        [loop] for (uint part = 0; part < SLICES; ++part) {
+            [unroll] for (uint r = 0; r < 4; ++r) {
+                uint row = r * 4 + stripe;
+                queries[row * 33 + col] =
+                    Q[((start + row) * 8 + group.x) * (HEAD_DIM / 4) + part * 32 + col];
+            }
+            [unroll] for (uint r = 0; r < 8; ++r) {
+                uint row = r * 4 + stripe;
+                tile[row * 33 + col] = K.Load2((base + row) * HEAD_DIM * 2 + part * 256 + col * 8);
+            }
+            GroupMemoryBarrierWithGroupSync();
+            [loop] for (uint block = 0; block < 32; block += 4) {
+                [unroll] for (uint j = 0; j < 4; ++j) {
+                    uint d = block + j;
+                    float4 k = unpack4(tile[col * 33 + d]);
+                    float4 a = queries[stripe * 33 + d];
+                    float4 b = queries[(stripe + 4) * 33 + d];
+                    float4 c = queries[(stripe + 8) * 33 + d];
+                    float4 e = queries[(stripe + 12) * 33 + d];
+                    [unroll] for (uint f = 0; f < 4; ++f)
+                        dots = mad(float4(a[f], b[f], c[f], e[f]), k[f], dots);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        [unroll] for (uint r = 0; r < 4; ++r) {
+            uint row = stripe + 4 * r;
+            uint idx = (start + row) * keys + base + col;
+            float m = f16tof32(Mask.Load((idx >> 1) * 4) >> ((col & 1) * 16));
+            score[row * 33 + col] = isfinite(m) ? dots[r] * scale + m : floorScore;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint i = t / 8;
+        uint first = i * 33 + t % 8;
+        float localMax = floorScore;
+        [unroll] for (uint j = 0; j < 4; ++j)
+            localMax = max(localMax, score[first + 8 * j]);
+        partial[t] = localMax;
+        GroupMemoryBarrierWithGroupSync();
+        if (t < 16) {
+            float m = maximum;
+            [unroll] for (uint j = 0; j < 8; ++j)
+                m = max(m, partial[t * 8 + j]);
+            carry[t] = exp(maximum - m);
+            maxima[t] = m;
+            maximum = m;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        float subtotal = 0;
+        [unroll] for (uint j = 0; j < 4; ++j) {
+            uint at = first + 8 * j;
+            float x = score[at];
+            float weight = x == floorScore ? 0 : exp(x - maxima[i]);
+            score[at] = weight;
+            subtotal += weight;
+        }
+        partial[t] = subtotal;
+        GroupMemoryBarrierWithGroupSync();
+        if (t < 16) {
+            float sum = 0;
+            [unroll] for (uint j = 0; j < 8; ++j)
+                sum += partial[t * 8 + j];
+            total = total * carry[t] + sum;
+            denom[t] = total;
+        }
+        [unroll] for (uint part = 0; part < SLICES; ++part) {
+            [unroll] for (uint r = 0; r < 8; ++r) {
+                uint row = r * 4 + stripe;
+                tile[row * 33 + col] = V.Load2((base + row) * HEAD_DIM * 2 + part * 256 + col * 8);
+            }
+            GroupMemoryBarrierWithGroupSync();
+            [unroll] for (uint r = 0; r < 4; ++r)
+                result[part * 4 + r] *= carry[r * 4 + stripe];
+            [loop] for (uint block = 0; block < 32; block += 4) {
+                [unroll] for (uint j = 0; j < 4; ++j) {
+                    uint k = block + j;
+                    float4 value = unpack4(tile[k * 33 + col]);
+                    [unroll] for (uint r = 0; r < 4; ++r) {
+                        uint at = part * 4 + r;
+                        result[at] = mad(score[(r * 4 + stripe) * 33 + k], value, result[at]);
+                    }
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+    }
+    [unroll] for (uint part = 0; part < SLICES; ++part) {
+        [unroll] for (uint r = 0; r < 4; ++r) {
+            uint row = r * 4 + stripe;
+            Y[((start + row) * 8 + group.x) * (HEAD_DIM / 4) + part * 32 + col] =
+                denom[row] > 0 ? result[part * 4 + r] / denom[row] : 0;
+        }
+    }
+}

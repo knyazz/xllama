@@ -36,3 +36,22 @@ TEST_CASE("Russian pad keyboard backspaces one character from mixed prompts") {
     xllama::prompt_backspace(draft);
     CHECK(draft.empty());
 }
+
+TEST_CASE("Russian D-pad reaches every home row key without skipping a row") {
+    using namespace xllama;
+    const auto middle = russian_rows[1].size();
+    std::set<size_t> seen;
+    for (size_t from : {russian_rows[0].size(), russian_rows[2].size(), size_t{12}}) {
+        for (size_t i = 0; i < from; ++i) {
+            const size_t j = russian_vertical_column(i, from, middle);
+            REQUIRE(j < middle);
+            seen.insert(j);
+            const size_t back = russian_vertical_column(j, middle, from);
+            CHECK(back <= i + 1);
+            CHECK(i <= back + 1);
+        }
+    }
+    CHECK(seen.size() == middle);
+    CHECK(russian_rows[1][russian_vertical_column(0, 12, 11)] == L'ф');
+    CHECK(russian_rows[1][russian_vertical_column(9, 10, 11)] == L'э');
+}

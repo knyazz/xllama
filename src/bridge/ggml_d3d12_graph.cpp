@@ -384,6 +384,14 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     after_dispatch();
                     continue;
                 }
+                if (w->type == GGML_TYPE_BF16) {
+                    const UINT columns = static_cast<UINT>(node->ne[1]);
+                    cl->SetPipelineState(g.pipelines.pso_gemma_projection.Get());
+                    cl->SetComputeRoot32BitConstant(0, columns, 0);
+                    cl->Dispatch(8960 / 16, (columns + 15) / 16, 1);
+                    after_dispatch();
+                    continue;
+                }
                 const int cpg =
                     d3d12_mm_columns_per_group(w->type, node->ne[1], g.options.prefill_columns);
                 const D3d12Dispatch d = d3d12_mm_dispatch(node->ne[0], node->ne[1], cpg);
@@ -409,7 +417,10 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     ++c4_dispatches;
                 cl->SetPipelineState(pso);
                 cl->SetComputeRoot32BitConstants(0, 8, c, 0);
-                cl->Dispatch(d.groups_x, d.groups_y, 1);
+                if (w->type == GGML_TYPE_Q8_0 && node->ne[0] == 262144)
+                    cl->Dispatch(32768, static_cast<UINT>(node->ne[1]), 2);
+                else
+                    cl->Dispatch(d.groups_x, d.groups_y, 1);
                 after_dispatch();
             }
             if (dt)
@@ -838,6 +849,21 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             for (std::int64_t i = 0; i < x->ne[0]; ++i)
                 GGML_ASSERT(ids[i] >= 0 && ids[i] < w->ne[1]);
             ops.push_back({node, used, 0, true});
+            done.note_write(node);
+            used += (bytes + 255) & ~std::size_t(255);
+            continue;
+        }
+        if (w->type == GGML_TYPE_BF16) {
+            // Stage the contiguous F32 input only after its producer completes.
+            if (done.needs_flush(x) && !flush(Flush::Input))
+                return GGML_STATUS_FAILED;
+            const size_t bytes = ggml_nbytes(x);
+            if (used + bytes > g.scratch.xq_bytes && !flush(Flush::Scratch))
+                return GGML_STATUS_FAILED;
+            if (!ensure_xq(g, used + bytes))
+                return GGML_STATUS_FAILED;
+            std::memcpy(g.scratch.xq_ptr + used, x->data, bytes);
+            ops.push_back({node, used, static_cast<std::uint32_t>(x->nb[1]), true});
             done.note_write(node);
             used += (bytes + 255) & ~std::size_t(255);
             continue;

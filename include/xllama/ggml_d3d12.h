@@ -130,6 +130,9 @@ struct D3d12MatmulDesc {
 // MMV pipelines that created (kD3d12OptionalMmvAll when every shader loaded).
 bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready = kD3d12OptionalMmvAll);
 
+// Exact Gemma E2B matrix shapes. Both paths are optional and have independent controls.
+bool d3d12_gemma_mm_supported(const D3d12MatmulDesc& d, bool output_ready, bool projection_ready);
+
 struct D3d12Dispatch {
     std::uint32_t groups_x = 0; // ceil(N / kD3d12MmvRows)
     std::uint32_t groups_y = 0; // ceil(columns / tile width); 0: nothing to run
@@ -155,8 +158,10 @@ struct D3d12BackendOptions {
     // d3d12-segment.txt = 1 (#753): the GPU-resident layer segment. Its
     // kernels arrive one PR at a time; each one takes effect only with this on.
     bool segment = false;
-    bool rms_norm = false;     // explicit harness control; LocalState enables it with segment
-    bool swiglu = false;       // d3d12-swiglu.txt = 1
+    bool rms_norm = false; // explicit harness control; LocalState enables it with segment
+    bool swiglu = false;   // d3d12-swiglu.txt = 1
+    bool gemma_output = false;
+    bool gemma_projection = false;
     bool flash_decode = false; // d3d12-flash-decode.txt = 1
 };
 

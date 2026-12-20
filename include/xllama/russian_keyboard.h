@@ -11,6 +11,12 @@ namespace xllama {
 inline constexpr std::array<std::wstring_view, 3> russian_rows = {L"йцукенгшщзхъ", L"фывапролджэ",
                                                                   L"ячсмитьбюё"};
 
+// Project the key centre onto the adjacent row. XAML's spatial search can
+// otherwise prefer a key two rows away in the staggered layout.
+inline constexpr size_t russian_vertical_column(size_t col, size_t from, size_t to) {
+    return (2 * col + 1) * to / (2 * from);
+}
+
 inline constexpr wchar_t russian_upper(wchar_t key) {
     return key == L'ё' ? L'Ё' : static_cast<wchar_t>(key - L'а' + L'А');
 }

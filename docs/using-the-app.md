@@ -54,7 +54,7 @@ sell models or apps.
 
 For Russian input, select **РУ** next to the chat prompt. Use the D-pad and **A**
 to type, **АБВ / абв** to switch case, **Пробел** for a space and **⌫** to
-erase the last character. The keyboard appends to your existing draft.
+erase the last character. Up and Down move one letter row at a time. The keyboard appends to your existing draft.
 **Готово** returns the edited text to the prompt without sending it.
 **Отмена** or **B** discards the edits. Select **Run** to send.
 

@@ -63,7 +63,7 @@ index 642f3b4..7e5a11d 100644
 +                        size_t prefill = sizeof(float)*(qt*DK + 2*qt*GGML_FA_TILE_KV + qt*DV + GGML_FA_TILE_KV*DV + GGML_FA_TILE_KV*DK)*n_tasks;
 
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index 85e1701..1c667c9 100644
+index 85e1701..f264b2b 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -11,2 +11,3 @@
@@ -426,12 +426,21 @@ index 85e1701..1c667c9 100644
 -        ir += tile_rows;
 +        ir += positions;
      }
-@@ -9466,3 +9753,33 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9466,3 +9753,42 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
 -    if (use_split_kv_path) {
++    // Gemma 4 E2B uses MQA with different local and global head widths.
++    // These shapes must never enter the Qwen four-head CPU packing path.
++    const bool gemma = (neq0 == 256 || neq0 == 512) && neq2 == 8 && neq3 == 1 &&
++                       nek0 == neq0 && nev0 == neq0 && nek2 == 1 && nev2 == 1 &&
++                       nek3 == 1 && nev3 == 1 && nek1 == nev1 && nek1 <= 12288 &&
++                       q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
++                       !dst->src[4] && dst->op_params[1] == 0 && dst->op_params[2] == 0 &&
++                       dst->op_params[4] == 0 && dst->src[3] && dst->src[3]->ne[2] == 1 &&
++                       dst->src[3]->ne[3] == 1;
 +    // Only the GPU can pad incomplete query tiles. Keep the CPU planner unchanged.
 +    const bool gpu_prefill = !use_ref && (dst->op_params[5] == 3 || dst->op_params[5] == 4) &&
-+                             neq1 > 1 && neq1 <= 512 && ggml_gqa_layout(dst);
++                             neq1 > 1 && neq1 <= 512 && (ggml_gqa_layout(dst) || gemma);
 +    const auto offload = gpu_prefill ? gqa_offload.load(std::memory_order_acquire) : nullptr;
 +    if (offload && dst->op_params[5] == 4) {
 +        // Publish the outcome before workers reuse scratch on fallback.
@@ -461,11 +470,11 @@ index 85e1701..1c667c9 100644
 +        }
 +    } else if (use_split_kv_path) {
          const int64_t chunk_size = (nek1 + nth - 1) / nth;
-@@ -9475,2 +9792,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9475,2 +9801,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
          const int64_t ic_end   = std::min(ic_start + chunk_size, nek1);
 +        const auto * mask = dst->src[3];
 
-@@ -9479,3 +9797,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9479,3 +9806,13 @@ static void ggml_compute_forward_flash_attn_ext_f16(
 
 -        if (ic_start < nek1) {
 +        if (ic_start < nek1 && (dst->op_params[6] == 1 || dst->op_params[6] == 2) && ggml_gqa_layout(dst) &&
@@ -480,12 +489,12 @@ index 85e1701..1c667c9 100644
 +            }
 +        } else if (ic_start < nek1) {
              for (int64_t q_head = 0; q_head < neq2; q_head++) {
-@@ -9541,3 +9869,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9541,3 +9878,3 @@ static void ggml_compute_forward_flash_attn_ext_f16(
              if (use_tiled) {
 -                ggml_compute_forward_flash_attn_ext_tiled(params, dst, ir0, ir1);
 +                ggml_compute_forward_flash_attn_ext_tiled<1>(params, dst, ir0, ir1);
              } else {
-@@ -9549,2 +9877,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
+@@ -9549,2 +9886,9 @@ static void ggml_compute_forward_flash_attn_ext_f16(
      }
 +    if (dst->op_params[5] == 3 && offload) {
 +        ggml_barrier(params->threadpool);

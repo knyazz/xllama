@@ -8,7 +8,8 @@
 
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
-    const uint row0 = gid.x * NUM_ROWS;
+    // The E2B vocabulary spans 65536 groups, split over two Z planes.
+    const uint row0 = (gid.x + gid.z * 32768u) * NUM_ROWS;
     const uint col = gid.y;
     const uint ix = tid >> 4;
     const uint itid = tid & 15u;

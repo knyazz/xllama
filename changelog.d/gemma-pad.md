@@ -1,0 +1,1 @@
+- Keep vertical gamepad navigation on adjacent Russian keyboard rows. Add opt-in Gemma 4 E2B GPU prefill and projection experiments on Xbox.

@@ -1727,7 +1727,7 @@ TEST_CASE("D3d12PhaseMeter: one phase bracket for run_inference and the session 
     CHECK_FALSE(host.take("prefill").has_value());
 }
 
-TEST_CASE("d3d12 backend options: read from the eight knob files, off unless asked (#1024, #753)") {
+TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1024, #753)") {
     using xllama::D3d12BackendOptions;
     std::vector<std::string> asked;
     const auto none = xllama::d3d12_backend_options_from([&](const char* name) {
@@ -1743,10 +1743,13 @@ TEST_CASE("d3d12 backend options: read from the eight knob files, off unless ask
     CHECK_FALSE(none.rms_norm);
     CHECK_FALSE(none.swiglu);
     CHECK_FALSE(none.flash_decode);
+    CHECK_FALSE(none.gemma_projection);
+    CHECK_FALSE(none.gemma_output);
     // The backend reads exactly these files, each once.
     std::sort(asked.begin(), asked.end());
     CHECK(asked == std::vector<std::string>{"d3d12-bias-add.txt", "d3d12-dispatch-timing.txt",
-                                            "d3d12-flash-decode.txt", "d3d12-gpu-quant.txt",
+                                            "d3d12-flash-decode.txt", "d3d12-gemma-output.txt",
+                                            "d3d12-gemma-projection.txt", "d3d12-gpu-quant.txt",
                                             "d3d12-prefill-columns.txt", "d3d12-rope.txt",
                                             "d3d12-segment.txt", "d3d12-swiglu.txt"});
 
@@ -1763,6 +1766,8 @@ TEST_CASE("d3d12 backend options: read from the eight knob files, off unless ask
     CHECK(all.rms_norm);
     CHECK(all.swiglu);
     CHECK(all.flash_decode);
+    CHECK(all.gemma_projection);
+    CHECK(all.gemma_output);
 
     // One knob does not switch another on, and a value that is not the knob's
     // "on" stays off (the parsers of d3d12_flag_enabled / d3d12_prefill_columns).
@@ -1792,4 +1797,26 @@ TEST_CASE("ggml_d3d12: resident KV context accepts the bounded catalogue configu
     CHECK_FALSE(d3d12_flash_context_supported(model, 2048, true, GGML_TYPE_Q8_0, GGML_TYPE_F16));
     CHECK_FALSE(
         d3d12_flash_context_supported("other.gguf", 2048, true, GGML_TYPE_F16, GGML_TYPE_F16));
+}
+
+TEST_CASE("Gemma special projections are isolated by type, extent and pipeline") {
+    auto output = decode_desc(GGML_TYPE_Q8_0, 262144, 1536);
+    auto ple = decode_desc(GGML_TYPE_BF16, 8960, 1536);
+    CHECK_FALSE(d3d12_mm_supported(output));
+    CHECK_FALSE(d3d12_mm_supported(ple));
+    CHECK_FALSE(d3d12_gemma_mm_supported(output, false, true));
+    CHECK_FALSE(d3d12_gemma_mm_supported(ple, true, false));
+    CHECK(d3d12_gemma_mm_supported(output, true, false));
+    ple.ne11 = 512;
+    CHECK(d3d12_gemma_mm_supported(ple, false, true));
+    for (auto d : {ple, output}) {
+        d.ne11 = 513;
+        CHECK_FALSE(d3d12_gemma_mm_supported(d, true, true));
+        d.ne11 = 1;
+        d.src1_contiguous = false;
+        CHECK_FALSE(d3d12_gemma_mm_supported(d, true, true));
+        d.src1_contiguous = true;
+        --d.ne01;
+        CHECK_FALSE(d3d12_gemma_mm_supported(d, true, true));
+    }
 }

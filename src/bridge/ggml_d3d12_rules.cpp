@@ -96,6 +96,15 @@ bool d3d12_mm_supported(const D3d12MatmulDesc& d, unsigned optional_ready) {
            d3d12_mm_dispatch(d.ne01, d.ne11).ok;
 }
 
+bool d3d12_gemma_mm_supported(const D3d12MatmulDesc& d, bool output_ready, bool projection_ready) {
+    const bool output = output_ready && d.src0_type == GGML_TYPE_Q8_0 && d.ne01 == 262144;
+    const bool projection = projection_ready && d.src0_type == GGML_TYPE_BF16 && d.ne01 == 8960;
+    return (output || projection) && d.src0_in_weight_buffer && d.src0_contiguous &&
+           d.src1_contiguous && d.src1_type == GGML_TYPE_F32 && d.dst_type == GGML_TYPE_F32 &&
+           d.ne00 == 1536 && d.ne10 == 1536 && d.ne11 >= 0 && d.ne11 <= 512 && d.ne02 == 1 &&
+           d.ne03 == 1 && d.ne12 == 1 && d.ne13 == 1;
+}
+
 bool d3d12_get_rows_type_supported(ggml_type t) {
     return t == GGML_TYPE_Q6_K;
 }

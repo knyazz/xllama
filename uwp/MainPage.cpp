@@ -379,10 +379,13 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
     };
     auto upper = std::make_shared<bool>(false);
     std::vector<std::pair<Button, wchar_t>> letters;
+    std::vector<std::vector<Button>> rows;
     auto add_keys = [&](std::wstring_view chars, bool alphabet) {
+        rows.emplace_back();
         auto line = row();
         for (auto ch : chars) {
             auto key = button(line, std::wstring(1, ch), 32);
+            rows.back().push_back(key);
             if (alphabet)
                 letters.emplace_back(key, ch);
             key.Click([draft, refresh, upper, alphabet, ch](auto const&, auto const&) {
@@ -394,6 +397,14 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
     for (auto chars : russian_rows)
         add_keys(chars, true);
     add_keys(L"0123456789-:", false);
+    for (size_t r = 1; r < rows.size(); ++r) {
+        const auto& above = rows[r - 1];
+        const auto& below = rows[r];
+        for (size_t i = 0; i < above.size(); ++i)
+            above[i].XYFocusDown(below[russian_vertical_column(i, above.size(), below.size())]);
+        for (size_t i = 0; i < below.size(); ++i)
+            below[i].XYFocusUp(above[russian_vertical_column(i, below.size(), above.size())]);
+    }
     auto controls = row();
     auto shift = button(controls, L"АБВ", 60);
     shift.Click([upper, letters](IInspectable const& sender, RoutedEventArgs const&) {
@@ -420,6 +431,30 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
 
     ContentDialog dialog;
     dialog.Title(winrt::box_value(L"Русская клавиатура"));
+    #ifndef XLLAMA_STORE_SKU
+    if (read_local_int("russian-focus-test.txt", 0) == 1) {
+        dialog.Opened([rows](auto const&, auto const&) {
+            using namespace winrt::Windows::UI::Xaml::Input;
+            unsigned passed = 0;
+            auto check = [&](Button const& start, FocusNavigationDirection dir,
+                             Button const& target) {
+                if (start.Focus(FocusState::Keyboard) && FocusManager::TryMoveFocus(dir) &&
+                    FocusManager::GetFocusedElement() == target)
+                    ++passed;
+            };
+            for (size_t r : {size_t{0}, size_t{2}}) {
+                for (size_t i = 0; i < rows[r].size(); ++i) {
+                    const auto col = russian_vertical_column(i, rows[r].size(), rows[1].size());
+                    check(rows[r][i],
+                          r ? FocusNavigationDirection::Up : FocusNavigationDirection::Down,
+                          rows[1][col]);
+                }
+            }
+            rows[1].front().Focus(FocusState::Keyboard);
+            log_output("[xllama] russian keyboard focus: " + std::to_string(passed) + "/22\n");
+        });
+    }
+    #endif
     dialog.Content(panel);
     dialog.PrimaryButtonText(L"Готово");
     dialog.CloseButtonText(L"Отмена");
@@ -434,6 +469,12 @@ winrt::fire_and_forget MainPageController::ShowRussianKeyboard() {
     } catch (winrt::hresult_error const&) {
         self->SetStatus(L"Не удалось открыть клавиатуру", StatusKind::Error);
     }
+    // Release reciprocal focus links when the dialog is dismissed.
+    for (const auto& keys : rows)
+        for (const auto& key : keys) {
+            key.XYFocusUp(nullptr);
+            key.XYFocusDown(nullptr);
+        }
 }
 
 // ---------------------------------------------------------------------------

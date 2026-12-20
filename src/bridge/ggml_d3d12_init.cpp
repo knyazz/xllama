@@ -12,7 +12,10 @@
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_broadcast_mul_f32_dxil.h"
         #include "ggml_d3d12_flash_decode_dxil.h"
+        #include "ggml_d3d12_flash_mqa256_dxil.h"
+        #include "ggml_d3d12_flash_mqa512_dxil.h"
         #include "ggml_d3d12_flash_prefill_dxil.h"
+        #include "ggml_d3d12_gemma_proj_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
         #include "ggml_d3d12_gpu.h"
         #include "ggml_d3d12_internal.h"
@@ -98,6 +101,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 offsets[] = {0, 8 * mib, 16 * mib, 40 * mib, 64 * mib};
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
+    ComPtr<ID3D12PipelineState> local_mqa, global_mqa;
+    unsigned local_calls = 0, global_calls = 0;
     unsigned calls = 0;
     float worst = 0;
     using Clock = std::chrono::steady_clock;
@@ -153,41 +158,43 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         auto row = [](const ggml_tensor* x, UINT r, UINT h) {
             return static_cast<const unsigned char*>(x->data) + r * x->nb[1] + h * x->nb[2];
         };
+        const UINT dim = static_cast<UINT>(dst->src[0]->ne[0]);
+        const UINT heads = static_cast<UINT>(dst->src[0]->ne[2]);
         std::vector<double> scores(keys);
         for (UINT sample = 0; sample < 3; ++sample) {
             const UINT r = sample * (n - 1) / 2;
-            const UINT h = (calls + 13 * sample) % 32;
+            const UINT h = (calls + 13 * sample) % heads;
             const auto* query = reinterpret_cast<const float*>(row(dst->src[0], r, h));
             const auto* mask = reinterpret_cast<const ggml_fp16_t*>(row(dst->src[3], r, 0));
             double maximum = -1e300;
-            float values[128];
+            float values[512];
             auto unpack = [&](UINT slot, UINT i) {
-                const auto* src = row(dst->src[slot], i, h / 4);
-                ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(src), values, 128);
+                const auto* src = row(dst->src[slot], i, heads == 8 ? 0 : h / 4);
+                ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(src), values, dim);
             };
             for (UINT i = 0; i < keys; ++i) {
                 unpack(1, i);
                 double dot = 0;
-                for (UINT d = 0; d < 128; ++d)
+                for (UINT d = 0; d < dim; ++d)
                     dot += static_cast<double>(query[d]) * values[d];
                 scores[i] = dot * scale + ggml_fp16_to_fp32(mask[i]);
                 maximum = std::max(maximum, scores[i]);
             }
             double sum = 0;
-            double result[128]{};
+            double result[512]{};
             for (UINT i = 0; i < keys; ++i) {
                 const double weight = std::exp(scores[i] - maximum);
                 if (weight == 0)
                     continue;
                 sum += weight;
                 unpack(2, i);
-                for (UINT d = 0; d < 128; ++d)
+                for (UINT d = 0; d < dim; ++d)
                     result[d] += weight * values[d];
             }
             if (!(sum > 0))
                 return false;
-            for (UINT d = 0; d < 128; ++d) {
-                const double error = std::abs(result[d] / sum - output[(r * 32 + h) * 128 + d]);
+            for (UINT d = 0; d < dim; ++d) {
+                const double error = std::abs(result[d] / sum - output[(r * heads + h) * dim + d]);
                 if (!std::isfinite(error))
                     return false;
                 reference_error = std::max(reference_error, error);
@@ -203,12 +210,36 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const auto* mask = dst->src[3];
         const auto n = static_cast<UINT>(q->ne[1]);
         const auto keys = static_cast<UINT>(k->ne[1]);
-        if (!mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
+        const UINT dim = static_cast<UINT>(q->ne[0]);
+        const bool mqa = dim == 256 || dim == 512;
+        const UINT heads = mqa ? 8u : 32u;
+        const UINT kv_heads = mqa ? 1u : 8u;
+        const UINT stride = heads * dim * 4;
+        if ((!mqa && dim != 128) || q->ne[2] != heads || k->ne[2] != kv_heads ||
+            v->ne[2] != kv_heads || k->ne[0] != dim || v->ne[0] != dim || v->ne[1] != keys ||
+            !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
             mask->ne[1] < n || !keys || keys > 12288 || keys % 64 || n < 2 || n > 512 ||
-            !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * 16384u || q->nb[0] != 4 ||
+            !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride || q->nb[0] != 4 ||
             k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
+        }
+        auto* pipeline = pso.Get();
+        if (mqa) {
+            auto& target = dim == 256 ? local_mqa : global_mqa;
+            if (!target) {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+                desc.pRootSignature = root.Get();
+                if (dim == 256)
+                    desc.CS = {kGgmlD3d12FlashMqa256Dxil, kGgmlD3d12FlashMqa256DxilSize};
+                else
+                    desc.CS = {kGgmlD3d12FlashMqa512Dxil, kGgmlD3d12FlashMqa512DxilSize};
+                if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&target)))) {
+                    err = "mqa-pipeline";
+                    return false;
+                }
+            }
+            pipeline = target.Get();
         }
         const auto started = Clock::now();
         auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
@@ -223,9 +254,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                                     bytes);
             }
         };
-        pack(1, q, n, 32, 512);
-        pack(2, k, keys, 8, 256);
-        pack(3, v, keys, 8, 256);
+        pack(1, q, n, heads, dim * 4);
+        pack(2, k, keys, kv_heads, dim * 2);
+        pack(3, v, keys, kv_heads, dim * 2);
         pack(4, mask, n, 1, keys * 2);
         // Repeat a valid query and its mask to fill the final shader group.
         // Padded rows never leave scratch and do not enter the KV cache.
@@ -235,11 +266,11 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                 auto* base = mapped + offsets[slot];
                 std::memcpy(base + r * stride, base + (n - 1) * stride, stride);
             };
-            repeat(1, 32 * 512);
+            repeat(1, stride);
             repeat(4, keys * 2);
         }
         const auto packed = Clock::now();
-        if (!reset_list(pso.Get(), err))
+        if (!reset_list(pipeline, err))
             return false;
         cl->SetComputeRootSignature(root.Get());
         cl->SetComputeRoot32BitConstant(0, keys, 0);
@@ -247,27 +278,27 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         for (UINT i = 0; i < 5; ++i)
             cl->SetComputeRootUnorderedAccessView(2 + i,
                                                   scratch->GetGPUVirtualAddress() + offsets[i]);
-        cl->Dispatch(32, padded / 16, 1);
+        cl->Dispatch(heads, padded / 16, 1);
         if (!close_list(err) || !execute(err))
             return false;
         const auto completed = Clock::now();
         const auto* output = reinterpret_cast<const float*>(mapped);
         auto* cpu = static_cast<float*>(dst->data);
-        const UINT count = n * 4096;
+        const UINT count = n * heads * dim;
         if (!xllama::prefill_finite(output, count) ||
             (compare && !xllama::prefill_finite(cpu, count))) {
             err = "nonfinite";
             return false;
         }
         if (compare) {
-            if (n % 64 && !check_tail(dst, output, n, keys)) {
+            if ((n % 64 || (mqa && calls % 35 < 5)) && !check_tail(dst, output, n, keys)) {
                 err = "reference";
                 return false;
             }
             for (UINT i = 0; i < count; ++i)
                 worst = std::max(worst, std::abs(output[i] - cpu[i]));
         } else {
-            std::memcpy(cpu, output, n * 16384u);
+            std::memcpy(cpu, output, n * stride);
         }
         pack_time += packed - started;
         submit_time += completed - packed;
@@ -276,12 +307,18 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             return std::to_string(std::chrono::duration<double, std::milli>(elapsed).count());
         };
         ++calls;
-        if (calls == 1 || calls % 36 == 0)
+        if (dim == 256)
+            ++local_calls;
+        if (dim == 512)
+            ++global_calls;
+        if (calls == 1 || calls % (mqa ? 35 : 36) == 0)
             log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
-                       " reference_abs=" + std::to_string(reference_error) + "\n");
+                       " reference_abs=" + std::to_string(reference_error) +
+                       " mqa256=" + std::to_string(local_calls) +
+                       " mqa512=" + std::to_string(global_calls) + "\n");
         return true;
     }
 };
@@ -301,7 +338,7 @@ bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
             return false;
         std::string err;
         if ((!state->mapped && !state->init(*g, err)) || !state->dispatch(dst, compare, err)) {
-            state->disabled = err != "layout";
+            state->disabled = err != "layout" && err != "mqa-pipeline";
             log_output("[xllama] gqa_gpu: fallback " + err + "\n");
             return false;
         }
@@ -570,6 +607,17 @@ bool init_gpu(Gpu& g) {
     }
     log_output(std::string("[xllama] d3d12: flash_decode=") +
                (g.pipelines.pso_flash_decode ? "1" : "0") + "\n");
+    g.options.gemma_output =
+        options.gemma_output && d3d12_optional_mmv_ready(GGML_TYPE_Q8_0, g.pipelines.optional_mmv);
+    if (options.gemma_projection) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = g.pipelines.root.Get();
+        pd.CS = {kGgmlD3d12GemmaProjDxil, kGgmlD3d12GemmaProjDxilSize};
+        g.options.gemma_projection = SUCCEEDED(g.device->CreateComputePipelineState(
+            &pd, IID_PPV_ARGS(&g.pipelines.pso_gemma_projection)));
+    }
+    log_output("[xllama] d3d12: gemma_output=" + std::to_string(g.options.gemma_output) +
+               " gemma_projection=" + std::to_string(g.options.gemma_projection) + "\n");
     if (swiglu && g.options.gpu_quant) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
         pd.pRootSignature = g.pipelines.root.Get();

@@ -1005,6 +1005,17 @@ files and relaunch to revert. The flags participate in session reuse and
 saved state identity. The session log reports actual grouped node counts.
 Embeddings and reranking stay on their original paths.
 
+The local `gemma4-e2b-q40` profile uses a separate `gemma-mqa-prefill.txt` switch.
+Value `4` enables 256- and 512-wide MQA prefill with a single F16 KV head.
+The benchmark uses `bench_gqa_prefill.txt` values `3` (shadow) or `4` (direct).
+Check `mqa256` and `mqa512` counters. Both shapes use 128-element slices
+and share the existing scratch allocation and layout limits. Single-token
+decode remains on CPU attention. Two independent experimental switches,
+`d3d12-gemma-output.txt` and `d3d12-gemma-projection.txt`, accept `1`
+to try the 1536 by 262144 Q8_0 output and 1536 by 8960 BF16 input projection.
+Remove the switches and relaunch for the control. An unsupported pipeline
+keeps its existing CPU path.
+
 The candidate shares each packed F16 K/V tile across four query heads on
 the 128-wide, 32-query-head, eight-KV-head layout. It accepts a single
 sequence, full 64-position query tiles up to 512 positions, at most 12288
@@ -1381,7 +1392,7 @@ not keep a second copy. Headers without a dedicated file are header-only RAII wr
 | `test_asr.cpp`                     | `asr.h` languages, request check, prompt, hint, token cut, fallback rules; real run with `XLLAMA_TEST_ASR_MODEL` (hint window, runaway fallback)                      |
 | `test_audio_pcm.cpp`               | `audio_pcm.h` WAV formats and malformed input, resample pass/stop band, energy check, trim, WAV round trip, 30 s cap                                                  |
 | `test_mic_select.cpp`              | `mic_select.h` default, pinned, missing pinned and empty device list                                                                                                  |
-| `test_russian_keyboard.cpp`        | `russian_keyboard.h`: Cyrillic key coverage, case and UTF-16 backspace                                                                                                |
+| `test_russian_keyboard.cpp`        | `russian_keyboard.h`: Cyrillic key coverage, vertical focus, case and UTF-16 backspace                                                                                |
 | `test_dictation.cpp`               | `dictation.h`: setup state, model choice and label, caret insertion and spacing, outcomes, consent and open-failure lines, clip names                                 |
 | `test_latency_stats.cpp`           | `latency_stats.h` ITL samples (first token excluded) and nearest-rank p50/p95/p99                                                                                     |
 | `test_local_knob.cpp`              | `local_knob.h` LocalState file read/write, CRLF/trim normalisation, strict integer knobs, receipt and marker order                                                    |
@@ -1715,6 +1726,9 @@ The table below is generated from `shaders/targets.json`
 | `rope_f32`          | `ggml_d3d12_rope_f32.hlsl`         | `cs_6_4 -denorm preserve`                | `generated/ggml_d3d12_rope_f32_dxil.h`          | d3d12 backend ROPE (opt-in, CPU cos/sin table)                              |
 | `flash_decode`      | `ggml_d3d12_flash_decode.hlsl`     | `cs_6_4`                                 | `generated/ggml_d3d12_flash_decode_dxil.h`      | Single-query F16 KV grouped Flash Attention operator candidate (#754)       |
 | `flash_prefill`     | `ggml_d3d12_flash_prefill.hlsl`    | `cs_6_4`                                 | `generated/ggml_d3d12_flash_prefill_dxil.h`     | Experimental 128-wide grouped F16 KV prefill                                |
+| `gemma_proj`        | `ggml_d3d12_gemma_proj.hlsl`       | `cs_6_4`                                 | `generated/ggml_d3d12_gemma_proj_dxil.h`        | Experimental Gemma BF16 input projection                                    |
+| `flash_mqa256`      | `ggml_d3d12_flash_mqa.hlsl`        | `cs_6_4 -D HEAD_DIM=256`                 | `generated/ggml_d3d12_flash_mqa256_dxil.h`      | Experimental 256-wide MQA F16 KV prefill                                    |
+| `flash_mqa512`      | `ggml_d3d12_flash_mqa.hlsl`        | `cs_6_4 -D HEAD_DIM=512`                 | `generated/ggml_d3d12_flash_mqa512_dxil.h`      | Experimental 512-wide MQA F16 KV prefill                                    |
 | `quantize_q8_0`     | `ggml_d3d12_quantize_q8.hlsl`      | `cs_6_4 -denorm preserve`                | `generated/ggml_d3d12_quantize_q8_0_dxil.h`     | d3d12 backend GPU q8_0 activation quantize (opt-in, ADR 0017)               |
 | `quantize_q8_k`     | `ggml_d3d12_quantize_q8.hlsl`      | `cs_6_4 -D Q8_K=1 -denorm preserve`      | `generated/ggml_d3d12_quantize_q8_k_dxil.h`     | d3d12 backend GPU q8_K activation quantize (opt-in, ADR 0017)               |
 | `mmv_q4_0_c4_t64`   | `ggml_d3d12_mmv_q4_0_c4.hlsl`      | `cs_6_4 -D NUM_THREADS=64`               | `generated/ggml_d3d12_mmv_q4_0_c4_t64_dxil.h`   | d3d12 backend four-column prefill MUL_MAT (opt-in), Q4_0, 64-thread groups  |

@@ -105,7 +105,9 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
         d.src0_contiguous = ggml_is_contiguous(w);
         d.src1_contiguous = ggml_is_contiguous(x);
         d.src0_in_weight_buffer = w->buffer && w->buffer->buft == &kWeightsBuft;
-        const bool ok = d3d12_mm_supported(d, gpu().pipelines.optional_mmv);
+        const bool ok =
+            d3d12_mm_supported(d, gpu().pipelines.optional_mmv) ||
+            d3d12_gemma_mm_supported(d, gpu().options.gemma_output, gpu().options.gemma_projection);
         // A refused matmul whose weight already sits in D3D12_Weights means a
         // placement the backend then cannot run — log the first few (D2b #309).
         static int logged = 0;
