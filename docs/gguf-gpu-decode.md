@@ -1911,7 +1911,9 @@ Q6_K four-column blobs are the measured #414 ones, unchanged.
 Two independent experiments are available on restart. Set
 `d3d12-prefill-columns.txt` to `8` for Q4_0 batches with at least eight
 columns. Smaller batches and K quants retain the four-column policy below.
-If either new pipeline fails to initialize, both widths revert to that policy.
+Value `16` streams Q8 columns through four unpacked Q4_0 rows for batches
+of at least sixteen columns. Smaller batches use the `8` policy. A failed
+pipeline initialization drops that width and retains the narrower ones.
 Set `d3d12-gemma-skip-masked.txt` to `1` to skip fully masked 16 by 32 tiles
 during GPU MQA prefill. Remove it to use the original attention shaders.
 Experimental MQA modes use the same file. Mode `2` caches local queries in
@@ -1919,6 +1921,8 @@ group memory. Modes `3` and `5` change global attention alone, caching query
 fragments per lane or streaming them respectively. Modes `4` and `6` add
 the local change to `3` and `5`. Each modified kernel scans the full mask
 once per group and reads values directly. Unmodified widths use mode `1`.
+Mode `7` uses mode `3` only for global prefill above 14,848 padded keys
+and keeps mode `1` elsewhere. The two global pipelines are cached separately.
 Restart after changing the file. Single-token decode is unchanged.
 
 The knob is `d3d12-prefill-columns.txt` = `4`, read once per process. It

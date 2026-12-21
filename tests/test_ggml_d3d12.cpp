@@ -285,6 +285,15 @@ TEST_CASE("ggml_d3d12: dispatch planner") {
 
 TEST_CASE("ggml_d3d12: four-column prefill needs an explicit knob, a batch and a c4 kernel") {
     CHECK(d3d12_prefill_columns(" 8\r\n") == 8);
+    CHECK_FALSE(d3d12_late_global(7, 512, 14848));
+    CHECK(d3d12_late_global(7, 512, 15360));
+    CHECK_FALSE(d3d12_late_global(7, 256, 32768));
+    CHECK_FALSE(d3d12_late_global(1, 512, 32768));
+    CHECK(d3d12_prefill_columns(" 16\r\n") == 16);
+    CHECK(d3d12_prefill_columns("1 6") == 1);
+    CHECK(d3d12_prefill_columns("16x") == 1);
+    CHECK(d3d12_mm_dispatch(5, 16 * 65535, 16).ok);
+    CHECK_FALSE(d3d12_mm_dispatch(5, 16 * 65535 + 1, 16).ok);
     CHECK(d3d12_prefill_columns("88") == 1);
     CHECK(d3d12_prefill_columns("8x") == 1);
     CHECK(d3d12_mm_dispatch(5, 8 * 65535, 8).ok);
@@ -295,6 +304,13 @@ TEST_CASE("ggml_d3d12: four-column prefill needs an explicit knob, a batch and a
         CHECK(d.groups_x == (cols == 0 ? 0u : 2u));
         CHECK(d.groups_y == static_cast<unsigned>((cols + 7) / 8));
         const int small = cols > 1 ? 4 : 1;
+        CHECK(d3d12_mm_dispatch(5, cols, 16).groups_y == static_cast<unsigned>((cols + 15) / 16));
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_0, cols, 16) == (cols >= 16  ? 16
+                                                                       : cols >= 8 ? 8
+                                                                                   : small));
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_K, cols, 16) == small);
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q6_K, cols, 16) == small);
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q8_0, cols, 16) == 1);
         CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_0, cols, 8) == (cols >= 8 ? 8 : small));
         CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_K, cols, 8) == small);
         CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q6_K, cols, 8) == small);
@@ -1789,9 +1805,9 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
                })
             .gemma_mqa_variant;
     };
-    for (int n = 2; n <= 6; ++n)
+    for (int n = 2; n <= 7; ++n)
         CHECK(mode(" " + std::to_string(n) + "\r\n") == n);
-    for (auto invalid : {"0", "7", "12", "2 3", "-1", "3x"})
+    for (auto invalid : {"0", "8", "12", "2 3", "-1", "3x"})
         CHECK(mode(invalid) == 0);
     CHECK(all.segment);
     CHECK(all.rms_norm);
@@ -1810,7 +1826,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
         if (n == "d3d12-bias-add.txt")
             return std::string("yes");
         if (n == "d3d12-prefill-columns.txt")
-            return std::string("16");
+            return std::string("32");
         return std::string();
     });
     CHECK(one.rope);

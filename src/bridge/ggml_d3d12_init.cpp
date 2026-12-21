@@ -28,6 +28,8 @@
         #include "ggml_d3d12_mmv_iq3_xxs_t64_dxil.h"
         #include "ggml_d3d12_mmv_iq4_xs_t128_dxil.h"
         #include "ggml_d3d12_mmv_iq4_xs_t64_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c16_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c16_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_t128_dxil.h"
@@ -115,10 +117,10 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[4] - offsets[3]);
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
-    ComPtr<ID3D12PipelineState> local_mqa, global_mqa, partial, merge;
+    ComPtr<ID3D12PipelineState> local_mqa, global_mqa, late_mqa, partial, merge;
     int mqa_variant = 0;
     unsigned decode_calls = 0;
-    unsigned local_calls = 0, global_calls = 0;
+    unsigned late_calls = 0, local_calls = 0, global_calls = 0;
     unsigned calls = 0;
     float worst = 0;
     using Clock = std::chrono::steady_clock;
@@ -260,13 +262,16 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             }
             pipeline = partial.Get();
         } else if (mqa) {
-            auto& target = dim == 256 ? local_mqa : global_mqa;
+            const bool late = d3d12_late_global(mqa_variant, dim, keys);
+            if (late)
+                ++late_calls;
+            auto& target = dim == 256 ? local_mqa : late ? late_mqa : global_mqa;
             if (!target) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
                 desc.pRootSignature = root.Get();
                 if (dim == 256 && (mqa_variant == 2 || mqa_variant == 4 || mqa_variant == 6))
                     desc.CS = {kGgmlD3d12FlashMqaLocal256Dxil, kGgmlD3d12FlashMqaLocal256DxilSize};
-                else if (dim == 512 && (mqa_variant == 3 || mqa_variant == 4))
+                else if (dim == 512 && (mqa_variant == 3 || mqa_variant == 4 || late))
                     desc.CS = {kGgmlD3d12FlashMqaGlobal512Dxil,
                                kGgmlD3d12FlashMqaGlobal512DxilSize};
                 else if (dim == 512 && (mqa_variant == 5 || mqa_variant == 6))
@@ -381,6 +386,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                        " reference_abs=" + std::to_string(reference_error) + " decode512=" +
                        std::to_string(decode_calls) + " mqa256=" + std::to_string(local_calls) +
                        " mqa512=" + std::to_string(global_calls) +
+                       " late512=" + std::to_string(late_calls) +
                        " skip_masked=" + std::to_string(mqa_variant != 0) +
                        " mqa_variant=" + std::to_string(mqa_variant) + "\n");
         return true;
@@ -588,7 +594,7 @@ bool init_gpu(Gpu& g) {
                 for (auto& p : row)
                     p.Reset();
     }
-    if (g.options.prefill_columns == 8) {
+    if (g.options.prefill_columns >= 8) {
         const D3D12_SHADER_BYTECODE code[] = {
             {kGgmlD3d12MmvQ40C8T64Dxil, kGgmlD3d12MmvQ40C8T64DxilSize},
             {kGgmlD3d12MmvQ40C8T128Dxil, kGgmlD3d12MmvQ40C8T128DxilSize}};
@@ -602,6 +608,25 @@ bool init_gpu(Gpu& g) {
                            d3d12c::hr_message("CreateComputePipelineState(c8)", hr) + "\n");
                 g.options.prefill_columns = 4;
                 for (auto& p : g.pipelines.pso_c8)
+                    p.Reset();
+                break;
+            }
+        }
+    }
+    if (g.options.prefill_columns == 16) {
+        const D3D12_SHADER_BYTECODE code[] = {
+            {kGgmlD3d12MmvQ40C16T64Dxil, kGgmlD3d12MmvQ40C16T64DxilSize},
+            {kGgmlD3d12MmvQ40C16T128Dxil, kGgmlD3d12MmvQ40C16T128DxilSize}};
+        for (int wd = 0; wd < 2; ++wd) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+            pd.pRootSignature = g.pipelines.root.Get();
+            pd.CS = code[wd];
+            hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pipelines.pso_c16[wd]));
+            if (FAILED(hr)) {
+                log_output("[xllama] d3d12: sixteen-column prefill unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState(c16)", hr) + "\n");
+                g.options.prefill_columns = 8;
+                for (auto& p : g.pipelines.pso_c16)
                     p.Reset();
                 break;
             }

@@ -139,12 +139,16 @@ struct D3d12Dispatch {
     bool ok = false;            // within the 65535 group limit
 };
 
-// Accept widths 1, 4 and 8. Round partial column tiles up.
+// Accept widths 1, 4, 8 and 16. Round partial column tiles up.
 D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, int columns_per_group = 1);
 
-// d3d12-prefill-columns.txt: only an explicit "4" or "8" (surrounding whitespace
+// d3d12-prefill-columns.txt: only an explicit "4", "8" or "16" (surrounding whitespace
 // allowed) enables tiled prefill. Anything else is 1.
 int d3d12_prefill_columns(std::string_view config);
+
+constexpr bool d3d12_late_global(int variant, unsigned dim, unsigned keys) {
+    return variant == 7 && dim == 512 && keys > 14848;
+}
 
 // What the backend is asked to enable beyond its shipping kernels. Each field
 // is one opt-in; the default is the shipping configuration.
@@ -153,7 +157,7 @@ struct D3d12BackendOptions {
     bool bias_add = false;        // d3d12-bias-add.txt = 1
     bool gpu_quant = false;       // d3d12-gpu-quant.txt = 1 (ADR 0017)
     bool dispatch_timing = false; // d3d12-dispatch-timing.txt = 1 (#421)
-    int prefill_columns = 1;      // d3d12-prefill-columns.txt = 4 or 8
+    int prefill_columns = 1;      // d3d12-prefill-columns.txt = 4, 8 or 16
     // d3d12-segment.txt = 1 (#753): the GPU-resident layer segment. Its
     // kernels arrive one PR at a time; each one takes effect only with this on.
     bool segment = false;

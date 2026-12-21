@@ -47,10 +47,14 @@ void backend_free(ggml_backend_t b) {
         if (g.options.gpu_quant)
             log_output("[xllama] d3d12: " + std::to_string(g.stats.n_quant_dispatches) +
                        " gpu quantize dispatches\n");
-        if (g.options.prefill_columns == 8)
+        if (g.options.prefill_columns >= 8)
             log_output("[xllama] d3d12: " + std::to_string(g.stats.n_c8_dispatches) +
                        " c8 dispatches\n");
         g.stats.n_c8_dispatches = 0;
+        if (g.options.prefill_columns == 16)
+            log_output("[xllama] d3d12: " + std::to_string(g.stats.n_c16_dispatches) +
+                       " c16 dispatches\n");
+        g.stats.n_c16_dispatches = 0;
         g.stats.n_calls = g.stats.n_dispatches = g.stats.n_c4_dispatches =
             g.stats.n_quant_dispatches = 0;
         g.stats.wall_ms = g.stats.gpu_ms = 0.0;
@@ -192,7 +196,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                               ops[1].node->src[0] == ops[0].node;
     const double exec_before = g.stats.phase.exec_wait_ms;
     // Charged with n_dispatches, only once the list has run.
-    std::uint64_t c4_dispatches = 0, c8_dispatches = 0;
+    std::uint64_t c4_dispatches = 0, c8_dispatches = 0, c16_dispatches = 0;
     std::uint64_t quant_dispatches = 0;
     std::uint64_t norm_mul_dispatches = 0;
     std::uint64_t swiglu_dispatches = 0;
@@ -413,7 +417,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 const int pi = pso_for(w->type);
                 ID3D12PipelineState* pso = nullptr;
                 if (pi >= 0)
-                    pso = cpg == 8   ? g.pipelines.pso_c8[wide].Get()
+                    pso = cpg == 16  ? g.pipelines.pso_c16[wide].Get()
+                          : cpg == 8 ? g.pipelines.pso_c8[wide].Get()
                           : cpg == 4 ? g.pipelines.pso_c4[pi][wide].Get()
                                      : g.pipelines.pso[pi][wide].Get();
                 if (!pso)
@@ -422,6 +427,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                     ++c4_dispatches;
                 else if (cpg == 8)
                     ++c8_dispatches;
+                else if (cpg == 16)
+                    ++c16_dispatches;
                 cl->SetPipelineState(pso);
                 cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                 if (w->type == GGML_TYPE_Q8_0 && node->ne[0] == 262144)
@@ -558,6 +565,7 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
     g.stats.n_dispatches += ops.size();
     g.stats.n_c4_dispatches += c4_dispatches;
     g.stats.n_c8_dispatches += c8_dispatches;
+    g.stats.n_c16_dispatches += c16_dispatches;
     g.stats.n_quant_dispatches += quant_dispatches;
     g.stats.phase.dispatches += ops.size();
     g.stats.phase.rms_norm_mul_dispatches += norm_mul_dispatches;

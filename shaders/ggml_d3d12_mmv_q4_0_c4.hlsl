@@ -17,9 +17,13 @@
 
 #include "ggml_d3d12_multicolumn.hlsli"
 
-#ifdef C8
+#if defined(C8) || defined(C16)
 #undef NUM_COLS
+#ifdef C16
+#define NUM_COLS 16
+#else
 #define NUM_COLS 8
+#endif
 // For an aligned pair, read the preceding word and the pair. For a
 // half-aligned pair, read the three words it spans. The scale precedes
 // the payload, so the first address is safe even in the first block.
@@ -39,7 +43,7 @@ uint centered(uint x) {
 }
 
 // Keep the single-column reduction order, sharing each synchronization
-// across all columns. At most 16 KiB for 128 threads.
+// across all columns. At most 32 KiB for 128 threads.
 groupshared float4 tile_sum[NUM_COLS][NUM_THREADS];
 
 [numthreads(NUM_THREADS, 1, 1)]
@@ -59,6 +63,35 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc[c][r] = 0.0;
 
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
+#ifdef C16
+        // Keep four unpacked weight rows live. Stream one activation column
+        // at a time instead of retaining 16 sets of Q8 words and scales.
+        uint4 w[NUM_ROWS];
+        float scale[NUM_ROWS];
+        [unroll]
+        for (uint r = 0; r < NUM_ROWS; ++r) {
+            const uint row = min(row0 + r, n - 1u);
+            const uint bb = row * w_row_bytes + (blk * 8u + b) * 18u;
+            scale[r] = f16tof32(ld16(bb));
+            const uint a = bb + 2u + 8u * h;
+            const uint2 q = pair8(W.Load3((a - 2u) & ~3u), a);
+            w[r] = uint4(centered(q.x), centered(q.y), centered(q.x >> 4), centered(q.y >> 4));
+        }
+        [unroll]
+        for (uint c = 0; c < NUM_COLS; ++c) {
+            const uint col = min(col0 + c, ncols - 1u);
+            const uint xb = col * x_stride + (blk * 8u + b) * 34u;
+            const float dx = f16tof32(xld16(xb));
+            const uint2 low = activation8(xb + 2u + 8u * h);
+            const uint2 high = activation8(xb + 18u + 8u * h);
+            [unroll]
+            for (uint r = 0; r < NUM_ROWS; ++r) {
+                int lo = dot4add_i8packed(w[r].y, low.y, dot4(w[r].x, low.x));
+                int hi = dot4add_i8packed(w[r].w, high.y, dot4(w[r].z, high.x));
+                acc[c][r] += (scale[r] * dx) * (float)(lo + hi);
+            }
+        }
+#else
         float dx[NUM_COLS];
         uint xl0[NUM_COLS], xl1[NUM_COLS], xh0[NUM_COLS], xh1[NUM_COLS];
         [unroll]
@@ -106,6 +139,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
                 acc[c][r] += (d * dx[c]) * (float)(lo + hi);
             }
         }
+#endif
     }
 
     [unroll]
