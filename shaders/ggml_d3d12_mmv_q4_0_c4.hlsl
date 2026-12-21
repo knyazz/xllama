@@ -17,6 +17,21 @@
 
 #include "ggml_d3d12_multicolumn.hlsli"
 
+#ifdef C8
+#undef NUM_COLS
+#define NUM_COLS 8
+// For an aligned pair, read the preceding word and the pair. For a
+// half-aligned pair, read the three words it spans. The scale precedes
+// the payload, so the first address is safe even in the first block.
+// Neither case reads beyond the final block of the allocation.
+uint2 pair8(uint3 words, uint a) {
+    return (a & 2u) ? ((words.xy >> 16) | (words.yz << 16)) : words.yz;
+}
+uint2 activation8(uint a) {
+    return pair8(X.Load3((a - 2u) & ~3u), a);
+}
+#endif
+
 // Bias each byte independently. Adding 120 to 0..15 cannot carry, and
 // flipping the sign bit maps the result to signed -8..7 for packed dots.
 uint centered(uint x) {
@@ -24,7 +39,7 @@ uint centered(uint x) {
 }
 
 // Keep the single-column reduction order, sharing each synchronization
-// across all four columns. At most 8 KiB for 128 threads.
+// across all columns. At most 16 KiB for 128 threads.
 groupshared float4 tile_sum[NUM_COLS][NUM_THREADS];
 
 [numthreads(NUM_THREADS, 1, 1)]
@@ -51,10 +66,19 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint col = min(col0 + c, ncols - 1u);
             const uint xb = col * x_stride + (blk * 8u + b) * 34u;
             dx[c] = f16tof32(xld16(xb));
+#ifdef C8
+            uint2 low = activation8(xb + 2u + 8u * h);
+            uint2 high = activation8(xb + 18u + 8u * h);
+            xl0[c] = low.x;
+            xl1[c] = low.y;
+            xh0[c] = high.x;
+            xh1[c] = high.y;
+#else
             xl0[c] = xld32(xb + 2u + 8u * h);
             xl1[c] = xld32(xb + 6u + 8u * h);
             xh0[c] = xld32(xb + 18u + 8u * h);
             xh1[c] = xld32(xb + 22u + 8u * h);
+#endif
         }
 
         [unroll]
@@ -62,8 +86,15 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             const uint row = min(row0 + r, n - 1u);
             const uint bb = row * w_row_bytes + (blk * 8u + b) * 18u;
             const float d = f16tof32(ld16(bb));
+#ifdef C8
+            const uint a = bb + 2u + 8u * h;
+            const uint2 pair = pair8(W.Load3((a - 2u) & ~3u), a);
+            const uint q0 = pair.x;
+            const uint q1 = pair.y;
+#else
             const uint q0 = ld32(bb + 2u + 8u * h);
             const uint q1 = ld32(bb + 6u + 8u * h);
+#endif
             const uint lo0 = centered(q0);
             const uint lo1 = centered(q1);
             const uint hi0 = centered(q0 >> 4);
@@ -90,7 +121,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    // Distribute the final pair across the 16 writers. All lanes above
+    // Distribute the final pair across the tile writers. All lanes above
     // participated even when this tile clips a row or column boundary.
     if (tid < NUM_COLS * NUM_ROWS) {
         uint c = tid / NUM_ROWS;

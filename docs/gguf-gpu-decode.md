@@ -1908,6 +1908,14 @@ loop has 56 buffer loads and 80 packed dot products, against 104 and 128 in
 the #414 shader and 116 and 80 for four single-column dispatches. The Q4_K and
 Q6_K four-column blobs are the measured #414 ones, unchanged.
 
+Two independent experiments are available on restart. Set
+`d3d12-prefill-columns.txt` to `8` for Q4_0 batches with at least eight
+columns. Smaller batches and K quants retain the four-column policy below.
+If either new pipeline fails to initialize, both widths revert to that policy.
+Set `d3d12-gemma-skip-masked.txt` to `1` to skip fully masked 16 by 32 tiles
+during GPU MQA prefill. Remove it to use the original attention shaders.
+Neither experiment changes single-token decode.
+
 The knob is `d3d12-prefill-columns.txt` = `4`, read once per process. It
 applies only to prefill (more than one column) with Q4_0, Q4_K and Q6_K
 weights; decode and the other types keep the single-column kernels. If a

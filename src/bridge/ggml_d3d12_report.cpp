@@ -50,6 +50,7 @@ d3d12_backend_options_from(const std::function<std::string(const char* name)>& r
     options.segment = d3d12_flag_enabled(read("d3d12-segment.txt"));
     options.rms_norm = options.segment;
     options.swiglu = d3d12_flag_enabled(read("d3d12-swiglu.txt"));
+    options.gemma_skip_masked = d3d12_flag_enabled(read("d3d12-gemma-skip-masked.txt"));
     options.gemma_decode = d3d12_flag_enabled(read("d3d12-gemma-decode.txt"));
     options.gemma_output = d3d12_flag_enabled(read("d3d12-gemma-output.txt"));
     options.gemma_projection = d3d12_flag_enabled(read("d3d12-gemma-projection.txt"));

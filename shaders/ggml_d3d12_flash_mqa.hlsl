@@ -21,6 +21,9 @@ groupshared float partial[128];
 groupshared float maxima[16];
 groupshared float carry[16];
 groupshared float denom[16];
+#ifdef SKIP_MASKED
+groupshared uint visible;
+#endif
 
 float4 unpack4(uint2 bits) {
     return f16tof32(uint4(bits.x, bits.x >> 16, bits.y, bits.y >> 16) & 65535);
@@ -38,6 +41,21 @@ void CSMain(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
     float maximum = floorScore;
     float total = 0;
     for (uint base = 0; base < keys; base += 32) {
+#ifdef SKIP_MASKED
+        // All 16 queries must exclude every key. Inspect all mask values
+        // rather than assuming a causal pattern or a contiguous KV cache.
+        if (t == 0)
+            visible = 0;
+        GroupMemoryBarrierWithGroupSync();
+        uint2 bits = Mask.Load2(((start + t / 8) * keys + base + (t % 8) * 4) * 2);
+        if (any((bits & 0x7c007c00u) != 0x7c007c00u))
+            InterlockedOr(visible, 1u);
+        GroupMemoryBarrierWithGroupSync();
+        bool skip = visible == 0;
+        GroupMemoryBarrierWithGroupSync();
+        if (skip)
+            continue;
+#endif
         precise float4 dots = 0;
         [loop] for (uint part = 0; part < SLICES; ++part) {
             [unroll] for (uint r = 0; r < 4; ++r) {

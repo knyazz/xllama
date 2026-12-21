@@ -14,6 +14,8 @@
         #include "ggml_d3d12_flash_decode_dxil.h"
         #include "ggml_d3d12_flash_mqa256_dxil.h"
         #include "ggml_d3d12_flash_mqa512_dxil.h"
+        #include "ggml_d3d12_flash_mqa_skip256_dxil.h"
+        #include "ggml_d3d12_flash_mqa_skip512_dxil.h"
         #include "ggml_d3d12_flash_prefill_dxil.h"
         #include "ggml_d3d12_gemma_proj_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
@@ -25,6 +27,8 @@
         #include "ggml_d3d12_mmv_iq4_xs_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t64_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_k_c4_t128_dxil.h"
@@ -109,6 +113,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
     ComPtr<ID3D12PipelineState> local_mqa, global_mqa, partial, merge;
+    bool skip_masked = false;
     unsigned decode_calls = 0;
     unsigned local_calls = 0, global_calls = 0;
     unsigned calls = 0;
@@ -128,6 +133,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             err = "budget";
             return false;
         }
+        skip_masked = g.options.gemma_skip_masked;
         device = g.device;
         queue = g.queue;
         if (!init_queue(&err) || !init_list(&err) || !close_list(err))
@@ -255,7 +261,11 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             if (!target) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
                 desc.pRootSignature = root.Get();
-                if (dim == 256)
+                if (skip_masked && dim == 256)
+                    desc.CS = {kGgmlD3d12FlashMqaSkip256Dxil, kGgmlD3d12FlashMqaSkip256DxilSize};
+                else if (skip_masked)
+                    desc.CS = {kGgmlD3d12FlashMqaSkip512Dxil, kGgmlD3d12FlashMqaSkip512DxilSize};
+                else if (dim == 256)
                     desc.CS = {kGgmlD3d12FlashMqa256Dxil, kGgmlD3d12FlashMqa256DxilSize};
                 else
                     desc.CS = {kGgmlD3d12FlashMqa512Dxil, kGgmlD3d12FlashMqa512DxilSize};
@@ -359,7 +369,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
                        " reference_abs=" + std::to_string(reference_error) + " decode512=" +
                        std::to_string(decode_calls) + " mqa256=" + std::to_string(local_calls) +
-                       " mqa512=" + std::to_string(global_calls) + "\n");
+                       " mqa512=" + std::to_string(global_calls) +
+                       " skip_masked=" + std::to_string(skip_masked) + "\n");
         return true;
     }
 };
@@ -533,7 +544,7 @@ bool init_gpu(Gpu& g) {
         }
     }
     g.options.prefill_columns = options.prefill_columns;
-    if (g.options.prefill_columns == 4) {
+    if (g.options.prefill_columns >= 4) {
         const void* c4_blobs[kPsoRequiredCount][2] = {
             {kGgmlD3d12MmvQ40C4T64Dxil, kGgmlD3d12MmvQ40C4T128Dxil},
             {kGgmlD3d12MmvQ4KC4T64Dxil, kGgmlD3d12MmvQ4KC4T128Dxil},
@@ -542,7 +553,7 @@ bool init_gpu(Gpu& g) {
             {kGgmlD3d12MmvQ40C4T64DxilSize, kGgmlD3d12MmvQ40C4T128DxilSize},
             {kGgmlD3d12MmvQ4KC4T64DxilSize, kGgmlD3d12MmvQ4KC4T128DxilSize},
             {kGgmlD3d12MmvQ6KC4T64DxilSize, kGgmlD3d12MmvQ6KC4T128DxilSize}};
-        for (int i = 0; i < kPsoRequiredCount && g.options.prefill_columns == 4; ++i) {
+        for (int i = 0; i < kPsoRequiredCount && g.options.prefill_columns >= 4; ++i) {
             for (int wd = 0; wd < 2; ++wd) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
                 pd.pRootSignature = g.pipelines.root.Get();
@@ -560,10 +571,29 @@ bool init_gpu(Gpu& g) {
                 }
             }
         }
-        if (g.options.prefill_columns != 4)
+        if (g.options.prefill_columns == 1)
             for (auto& row : g.pipelines.pso_c4)
                 for (auto& p : row)
                     p.Reset();
+    }
+    if (g.options.prefill_columns == 8) {
+        const D3D12_SHADER_BYTECODE code[] = {
+            {kGgmlD3d12MmvQ40C8T64Dxil, kGgmlD3d12MmvQ40C8T64DxilSize},
+            {kGgmlD3d12MmvQ40C8T128Dxil, kGgmlD3d12MmvQ40C8T128DxilSize}};
+        for (int wd = 0; wd < 2; ++wd) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+            pd.pRootSignature = g.pipelines.root.Get();
+            pd.CS = code[wd];
+            hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&g.pipelines.pso_c8[wd]));
+            if (FAILED(hr)) {
+                log_output("[xllama] d3d12: eight-column prefill unavailable: " +
+                           d3d12c::hr_message("CreateComputePipelineState(c8)", hr) + "\n");
+                g.options.prefill_columns = 4;
+                for (auto& p : g.pipelines.pso_c8)
+                    p.Reset();
+                break;
+            }
+        }
     }
     log_output("[xllama] d3d12: prefill_columns=" + std::to_string(g.options.prefill_columns) +
                "\n");
@@ -650,6 +680,7 @@ bool init_gpu(Gpu& g) {
                (g.pipelines.pso_flash_decode ? "1" : "0") + "\n");
     g.options.gemma_output =
         options.gemma_output && d3d12_optional_mmv_ready(GGML_TYPE_Q8_0, g.pipelines.optional_mmv);
+    g.options.gemma_skip_masked = options.gemma_skip_masked;
     g.options.gemma_decode = options.gemma_decode;
     if (options.gemma_projection) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};

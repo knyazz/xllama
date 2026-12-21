@@ -278,12 +278,28 @@ TEST_CASE("ggml_d3d12: dispatch planner") {
     }
     CHECK(d3d12_mm_dispatch(5, 4 * 65535, 4).ok);
     CHECK_FALSE(d3d12_mm_dispatch(5, 4 * 65535 + 1, 4).ok);
-    CHECK_FALSE(d3d12_mm_dispatch(5, 3, 2).ok); // only 1 and 4 have kernels
+    CHECK_FALSE(d3d12_mm_dispatch(5, 3, 2).ok); // no width 2
     CHECK_FALSE(d3d12_mm_dispatch(std::numeric_limits<std::int64_t>::max(), 1, 4).ok);
     CHECK_FALSE(d3d12_mm_dispatch(5, std::numeric_limits<std::int64_t>::max(), 4).ok);
 }
 
 TEST_CASE("ggml_d3d12: four-column prefill needs an explicit knob, a batch and a c4 kernel") {
+    CHECK(d3d12_prefill_columns(" 8\r\n") == 8);
+    CHECK(d3d12_prefill_columns("88") == 1);
+    CHECK(d3d12_prefill_columns("8x") == 1);
+    CHECK(d3d12_mm_dispatch(5, 8 * 65535, 8).ok);
+    CHECK_FALSE(d3d12_mm_dispatch(5, 8 * 65535 + 1, 8).ok);
+    for (int cols = 0; cols <= 513; ++cols) {
+        const auto d = d3d12_mm_dispatch(5, cols, 8);
+        REQUIRE(d.ok);
+        CHECK(d.groups_x == (cols == 0 ? 0u : 2u));
+        CHECK(d.groups_y == static_cast<unsigned>((cols + 7) / 8));
+        const int small = cols > 1 ? 4 : 1;
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_0, cols, 8) == (cols >= 8 ? 8 : small));
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q4_K, cols, 8) == small);
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q6_K, cols, 8) == small);
+        CHECK(d3d12_mm_columns_per_group(GGML_TYPE_Q8_0, cols, 8) == 1);
+    }
     CHECK(d3d12_prefill_columns("4") == 4);
     CHECK(d3d12_prefill_columns(" \t4\r\n") == 4);
     for (const auto* config :
@@ -1744,6 +1760,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK_FALSE(none.swiglu);
     CHECK_FALSE(none.flash_decode);
     CHECK_FALSE(none.gemma_decode);
+    CHECK_FALSE(none.gemma_skip_masked);
     CHECK_FALSE(none.gemma_projection);
     CHECK_FALSE(none.gemma_output);
     // The backend reads exactly these files, each once.
@@ -1751,9 +1768,9 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(asked == std::vector<std::string>{"d3d12-bias-add.txt", "d3d12-dispatch-timing.txt",
                                             "d3d12-flash-decode.txt", "d3d12-gemma-decode.txt",
                                             "d3d12-gemma-output.txt", "d3d12-gemma-projection.txt",
-                                            "d3d12-gpu-quant.txt", "d3d12-prefill-columns.txt",
-                                            "d3d12-rope.txt", "d3d12-segment.txt",
-                                            "d3d12-swiglu.txt"});
+                                            "d3d12-gemma-skip-masked.txt", "d3d12-gpu-quant.txt",
+                                            "d3d12-prefill-columns.txt", "d3d12-rope.txt",
+                                            "d3d12-segment.txt", "d3d12-swiglu.txt"});
 
     const auto all = xllama::d3d12_backend_options_from([](const char* name) {
         return std::string(name) == "d3d12-prefill-columns.txt" ? std::string(" 4\n")
@@ -1764,6 +1781,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(all.gpu_quant);
     CHECK(all.dispatch_timing);
     CHECK(all.prefill_columns == 4);
+    CHECK(all.gemma_skip_masked);
     CHECK(all.segment);
     CHECK(all.rms_norm);
     CHECK(all.swiglu);
@@ -1781,7 +1799,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
         if (n == "d3d12-bias-add.txt")
             return std::string("yes");
         if (n == "d3d12-prefill-columns.txt")
-            return std::string("8");
+            return std::string("16");
         return std::string();
     });
     CHECK(one.rope);

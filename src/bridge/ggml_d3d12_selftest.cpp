@@ -120,7 +120,7 @@ const SelftestRopeCase kSelftestRopeCases[] = {
     {kD3d12RopeModeNormal, false, 128, 4, 3, 64}, // n_dims < head_dim
 };
 
-// #778 (d3d12-prefill-columns.txt = 4): row and column tails of the four-column
+// #778 (d3d12-prefill-columns.txt = 4 or 8): row and column tails of tiled
 // kernels, each quantizer, both thread widths (K 4096 and 4352 take 128
 // threads). Same case names as kSelftestCases (lower-case "q4_k", not
 // ggml_type_name's "q4_K"): the verifier keys every row by that name.
@@ -823,7 +823,7 @@ void run_d3d12_selftest(std::vector<D3d12SelftestRow>* out) {
             continue;
         out->push_back(run_case(backend, sc));
     }
-    if (gpu().options.prefill_columns == 4)
+    if (gpu().options.prefill_columns >= 4)
         for (const auto& tail : kSelftestPrefillTailCases)
             out->push_back(run_case(backend, tail));
     if (gpu().options.gpu_quant)

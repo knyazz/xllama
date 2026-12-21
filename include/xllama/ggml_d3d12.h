@@ -139,12 +139,11 @@ struct D3d12Dispatch {
     bool ok = false;            // within the 65535 group limit
 };
 
-// The shipping kernels take one column per group. The opt-in four-column
-// prefill kernels (#778) take 4; other tile widths are rejected.
+// Accept widths 1, 4 and 8. Round partial column tiles up.
 D3d12Dispatch d3d12_mm_dispatch(std::int64_t n, std::int64_t ncols, int columns_per_group = 1);
 
-// d3d12-prefill-columns.txt: only an explicit "4" (surrounding whitespace
-// allowed) enables the four-column prefill experiment. Anything else is 1.
+// d3d12-prefill-columns.txt: only an explicit "4" or "8" (surrounding whitespace
+// allowed) enables tiled prefill. Anything else is 1.
 int d3d12_prefill_columns(std::string_view config);
 
 // What the backend is asked to enable beyond its shipping kernels. Each field
@@ -154,7 +153,7 @@ struct D3d12BackendOptions {
     bool bias_add = false;        // d3d12-bias-add.txt = 1
     bool gpu_quant = false;       // d3d12-gpu-quant.txt = 1 (ADR 0017)
     bool dispatch_timing = false; // d3d12-dispatch-timing.txt = 1 (#421)
-    int prefill_columns = 1;      // d3d12-prefill-columns.txt = 4 (#778)
+    int prefill_columns = 1;      // d3d12-prefill-columns.txt = 4 or 8
     // d3d12-segment.txt = 1 (#753): the GPU-resident layer segment. Its
     // kernels arrive one PR at a time; each one takes effect only with this on.
     bool segment = false;
@@ -163,6 +162,7 @@ struct D3d12BackendOptions {
     bool gemma_output = false;
     bool gemma_projection = false;
     bool gemma_decode = false;
+    bool gemma_skip_masked = false;
     bool flash_decode = false; // d3d12-flash-decode.txt = 1
 };
 
@@ -178,9 +178,8 @@ d3d12_backend_options_from(const std::function<std::string(const char* name)>& r
 // src/bridge/ggml_d3d12_internal.h).
 D3d12BackendOptions read_d3d12_backend_options();
 
-// Tile width of one MUL_MAT: 4 only with the experiment on, a prefill batch
-// (ncols > 1) and a weight type that has a four-column kernel (Q4_0, Q4_K,
-// Q6_K). Decode and every other type keep the single-column kernel.
+// Width 8 applies to Q4_0 batches of at least eight columns. Smaller
+// prefill batches and Q4_K or Q6_K retain width 4. Decode stays scalar.
 int d3d12_mm_columns_per_group(ggml_type weight, std::int64_t ncols, int prefill_columns);
 
 // Kernel width for a K: 128 threads (8 chunks in flight) once K has at least
