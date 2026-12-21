@@ -437,15 +437,31 @@ TEST_CASE("Gemma LAN Auto respects explicit choices and structured replies") {
         CHECK_FALSE(gemma_lan_auto_allowed(read_reasoning_fields(body), false, ""));
 }
 
-TEST_CASE("Gemma Auto reasons about reverse strides and limits character hints") {
+TEST_CASE("Gemma Auto reasons about reverse strides and limits replacement hints") {
     using namespace xllama;
     const auto code = L"What does Python output?\nprint('xyz'[::-1])";
     CHECK(gemma_reasoning(kGemmaAuto, code));
     CHECK_FALSE(gemma_reasoning(0, code));
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Переведи: что выведет Python print(s[::-2])"));
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output\nprint(s[::-2])\nprint(0)"));
-    CHECK(gemma_task_hint(L"Python output: print('abc'.replace('ab','c'))", false).empty());
+    CHECK_FALSE(gemma_task_hint(L"Python output: print('abc'.replace('ab','c'))", false).empty());
     CHECK(gemma_task_hint(L"Python output: print('aba'.replace('a','c',1))", false).empty());
+}
+
+TEST_CASE("Gemma Auto keeps literal extraction and inflection hints narrow") {
+    using namespace xllama;
+    for (auto q : {L"Поставь «ветер» в творительный падеж единственного числа.",
+                   L"Выведи только среднюю пару цифр из 70-12-93.",
+                   L"Python output: print('abba'.replace('bb', 'z'))"})
+        CHECK_FALSE(gemma_task_hint(q, false).empty());
+    for (auto q :
+         {L"Поставь слово в творительный падеж множественного числа.",
+          L"Объясни, как поставить в творительный падеж единственного числа.",
+          L"Выведи только среднюю пару цифр из 123456.",
+          L"Python output: print('abba'.replace('bb', 'z', 1))",
+          L"Python output: print('abba'.replace('bb', x))",
+          L"Python output: print('abba'.replace('bb', 'z", L"Python output: print('abba'.replace("})
+        CHECK(gemma_task_hint(q, false).empty());
 }
 
 TEST_CASE("Gemma context selection survives settings round trips and preserves the catalogue") {
@@ -454,8 +470,9 @@ TEST_CASE("Gemma context selection survives settings round trips and preserves t
     CHECK(legacy.gemma_context_mode == 0);
     CHECK(format_app_settings(legacy).find("gemma_context_mode") == std::string::npos);
     CHECK(gemma_context_tokens(0, 32768) == 32768);
-    CHECK(gemma_context_tokens(4, 12288) == 12288);
-    for (int i = 1; i <= 3; ++i) {
+    CHECK(gemma_context_tokens(5, 12288) == 12288);
+    CHECK(gemma_context_tokens(-1, 12288) == 12288);
+    for (int i = 1; i <= 4; ++i) {
         auto cfg = legacy;
         cfg.gemma_context_mode = i;
         CHECK_FALSE(cfg == legacy);
@@ -465,7 +482,7 @@ TEST_CASE("Gemma context selection survives settings round trips and preserves t
         CHECK(loaded.settings == cfg);
         CHECK(gemma_context_tokens(loaded.settings.gemma_context_mode, 12288) == i * 8192);
     }
-    const auto bad = parse_app_settings(R"({"sampling":{"gemma_context_mode":4}})");
+    const auto bad = parse_app_settings(R"({"sampling":{"gemma_context_mode":5}})");
     CHECK(rejected(bad, "sampling.gemma_context_mode"));
     CHECK(bad.settings.gemma_context_mode == 0);
 }

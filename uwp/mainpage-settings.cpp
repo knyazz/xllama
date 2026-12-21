@@ -393,7 +393,8 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     contextBox.Header(winrt::box_value(L"Gemma · контекст"));
     contextBox.HorizontalAlignment(HorizontalAlignment::Stretch);
     contextBox.FontSize(16);
-    for (const auto* label : {L"Как в каталоге", L"8K · 8192", L"16K · 16384", L"24K · 24576"})
+    for (const auto* label : {L"Как в каталоге", L"8K · 8192", L"16K · 16384", L"24K · 24576",
+                              L"32K · долгий первый ответ"})
         contextBox.Items().Append(winrt::box_value(winrt::hstring(label)));
     contextBox.SelectedIndex(m_gemma_context_mode);
     auto sync_reply = [replyBox, gemmaBox, contextBox, manual_limits, model_keys, budgetToggle,

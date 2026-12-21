@@ -518,7 +518,7 @@ generation writes
 ## Gemma 4 E2B Q4_0 reply modes
 
 Select Gemma 4 E2B Q4_0 in **Settings**, choose a mode under **Gemma · режим ответа**, then save.
-For the local Q4_0 profile, **Gemma · контекст** offers **Как в каталоге** (keep the catalogue value), **8K**, **16K** and **24K**. Save to apply the choice on the next session load, including LAN chat. Switching context can require a model reload. The reply shares this space with the prompt and history.
+For the local Q4_0 profile, **Gemma · контекст** offers **Как в каталоге** (keep the catalogue value), **8K**, **16K**, **24K** and **32K**. At 32K a long first prompt can take several minutes to process. Save to apply the choice on the next session load, including LAN chat. Switching context can require a model reload. The reply shares this space with the prompt and history.
 The choice is independent of Qwen3. **Быстрый** is the default and uses **Max new tokens**.
 **Авто** uses simple Russian and English cues for short arithmetic and logic questions.
 It can miss a task or reason unnecessarily. Multiline input stays fast except for short Python output questions with a reverse slice, a distinct count using `len(set(...))` or a sum using `sum(range(...))`. The model predicts the output without executing code.

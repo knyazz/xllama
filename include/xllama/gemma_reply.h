@@ -97,12 +97,9 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
         return " Keep reasoning brief. Use only the essential steps. For Russian common nouns and "
                "yes/no answers use lowercase.";
     if (reasoning && has(L"python")) {
-        if (has(L"print(len(set("))
-            return " Example: len(set(\"hello\")) is 4 because the distinct letters are h,e,l,o. "
-                   "Count each different element once.";
-        if (has(L"print(sum(range("))
-            return " Expand the Python range first. Example: sum(range(3,10,2)) = 3+5+7+9 = 24. "
-                   "Return just stdout.";
+        if (has(L"print(len(set(") || has(L"print(sum(range("))
+            return " Think in one equation only. No explanation, no restating or verification. "
+                   "List unique items once or expand the range once and give stdout immediately.";
     }
     if (reasoning && has(L"только число") && !has(L"\n") && q.find_first_of(L"+-*/") != q.npos &&
         q.find_first_of(L"0123456789") != q.npos)
@@ -110,19 +107,42 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
                "Return just the number.";
     if (reasoning)
         return {};
-    // Keep the character example away from substring and count-limited replacements.
+    // Limit this example to two simple quoted literal arguments. With a third
+    // argument the instruction to replace all matches would be incorrect.
     const auto replace = q.find(L".replace(");
-    const auto args = replace == q.npos ? std::wstring_view{} : text.substr(replace + 9);
-    const bool simple = args.size() >= 5 && (args[0] == L'"' || args[0] == L'\'') &&
-                        args[2] == args[0] && args[3] == L',' && args.rfind(L',') == 3;
-    if (has(L"python") && simple && (has(L"выведет") || has(L"output") || has(L"print(")))
-        return " Python str.replace returns a new string. Replace all non-overlapping occurrences "
-               "from left to right. If there are no matches, print the original string unchanged. "
-               "Example: \"dodo\".replace(\"do\",\"b\") prints bb.";
+    if (replace != q.npos && has(L"python") &&
+        (has(L"выведет") || has(L"output") || has(L"print("))) {
+        auto args = text.substr(replace + 9);
+        const auto literal = [&args]() {
+            while (!args.empty() && args.front() == L' ')
+                args.remove_prefix(1);
+            if (args.empty() || (args.front() != L'"' && args.front() != L'\''))
+                return false;
+            const auto end = args.find(args.front(), 1);
+            if (end == args.npos || args.substr(1, end - 1).find_first_of(L"\\\n") != args.npos)
+                return false;
+            args.remove_prefix(end + 1);
+            return true;
+        };
+        if (literal() && !args.empty() && args.front() == L',') {
+            args.remove_prefix(1);
+            if (literal() && !args.empty() && args.front() == L')')
+                return " Apply Python str.replace to ALL matches. Examples: "
+                       "\"коко\".replace(\"ко\",\"да\") → дада, \"лес\".replace(\"а\",\"б\") → "
+                       "лес, "
+                       "\"ababa\".replace(\"ab\",\"x\") → xxa. Output only the resulting string.";
+        }
+    }
     if (has(L"python") && has(L"bool(") && (has(L"выведет") || has(L"output") || has(L"print(")))
         return " In Python, bool of any nonempty string is True, regardless of its contents.";
     if (has(L"\n"))
         return {};
+    if (has(L"творительный падеж") && has(L"единственного числа") &&
+        (has(L"поставь") || has(L"просклоняй")) && !has(L"предложени") && !has(L"множествен"))
+        return " Творительный падеж единственного числа отвечает на вопрос чем? Склоняй по "
+               "аналогии: "
+               "озеро → озером, ведро → ведром, доска → доской, шкаф → шкафом. Только одно слово, "
+               "строчными буквами.";
     if (has(L"исправь") && has(L"если ошибок нет") && has(L"напиши"))
         return " При проверке текста сначала определи, есть ли ошибка. Если ошибок нет, верни "
                "именно указанный маркер без изменений.";
@@ -137,8 +157,12 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
                "быстра, строгий — строга, умный — умна, верный — верна, вольный — вольна. Ответь "
                "только краткой формой. Не пиши полную форму на -ая или -яя.";
     if (has(L"внутри кавычек") && !has(L"с кавычками"))
-        return " Извлекай содержимое без внешних кавычек, точно сохраняя внутренний текст. "
-               "Например, «Дом!» → Дом!";
+        return " Return just the raw text between the delimiters. No quotation marks, no angle "
+               "quotes. Example input «Город № 7», output Город № 7";
+    if (has(L"среднюю пару цифр") && has(L"только") && q.find(L'-') != q.rfind(L'-') &&
+        q.rfind(L'-') - q.find(L'-') == 3)
+        return " Строка вида AB-CD-EF состоит из трёх пар. Вторая пара находится между дефисами. "
+               "Пример: 12-34-56 → 34.";
     if (!has(L"сколько") && !has(L"сумм") && has(L"цифр") && (has(L"последни") || has(L"первы")) &&
         (has(L"только") || has(L"выведи") || has(L"извлеки")))
         return " Извлеки ровно указанное количество символов с нужного края. Например, последние 3 "
