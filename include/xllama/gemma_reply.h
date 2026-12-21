@@ -24,6 +24,18 @@ inline std::wstring gemma_lower(std::wstring_view text) {
     return q;
 }
 
+// Keep the extra reasoning cost limited to short case-selection tasks.
+inline bool gemma_case_question(std::wstring_view q) {
+    const auto has = [&](std::wstring_view part) { return q.find(part) != q.npos; };
+    if (has(L"\n") || has(L"объясни") || has(L"предложени") || has(L"множествен") ||
+        has(L"переведи") || has(L"повтори") || has(L"json") || has(L"translate") ||
+        has(L"repeat") || has(L"/find ") || has(L"/поиск ") || has(L"python"))
+        return false;
+    return (has(L"выбери") && has(L" по ") && has(L" / по ")) ||
+           (has(L"творительный падеж") && has(L"единственного числа") &&
+            (has(L"поставь") || has(L"просклоняй")) && has(L"«") && has(L"о»"));
+}
+
 // A conservative UI hint for short questions. Never inspect previous turns,
 // documents, or code for incidental arithmetic. The user can override it.
 inline bool gemma_reasoning(int mode, std::wstring_view text) {
@@ -49,6 +61,8 @@ inline bool gemma_reasoning(int mode, std::wstring_view text) {
           L"json", L"переведи", L"print(", L"python ", L"повтори", L"translate ", L"repeat "})
         if (has(skip))
             return false;
+    if (gemma_case_question(q))
+        return true;
     for (auto cue :
          {L"вычисл",     L"рассчита",     L"посчитай",    L"реши ",         L"докажи",
           L"обоснуй",    L"вероятност",   L"уравнен",     L"площадь",       L"периметр",
@@ -93,6 +107,8 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
         has(L"/find ") || has(L"переведи") || has(L"translate ") || has(L"заглавн") ||
         has(L"прописны") || has(L"uppercase"))
         return {};
+    if (reasoning && gemma_case_question(q))
+        return " Think briefly about the Russian grammar rule, then return only the correct form.";
     if (reasoning && (has(L"да/нет") || has(L"да или нет") || has(L"день недели")))
         return " Keep reasoning brief. Use only the essential steps. For Russian common nouns and "
                "yes/no answers use lowercase.";
@@ -107,8 +123,7 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
                "Return just the number.";
     if (reasoning)
         return {};
-    // Limit this example to two simple quoted literal arguments. With a third
-    // argument the instruction to replace all matches would be incorrect.
+    // The optional count changes the replacement semantics.
     const auto replace = q.find(L".replace(");
     if (replace != q.npos && has(L"python") &&
         (has(L"выведет") || has(L"output") || has(L"print("))) {
@@ -126,7 +141,17 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
         };
         if (literal() && !args.empty() && args.front() == L',') {
             args.remove_prefix(1);
-            if (literal() && !args.empty() && args.front() == L')')
+            if (!literal())
+                return {};
+            if (!args.empty() && args.front() == L',') {
+                args.remove_prefix(1);
+                while (!args.empty() && args.front() == L' ')
+                    args.remove_prefix(1);
+                if (args.substr(0, 2) == L"1)")
+                    return " For Python str.replace(old,new,1) replace just the leftmost match and "
+                           "copy the tail unchanged. Example: \"test\".replace(\"t\",\"b\",1) → "
+                           "best.";
+            } else if (!args.empty() && args.front() == L')')
                 return " Apply Python str.replace to ALL matches. Examples: "
                        "\"коко\".replace(\"ко\",\"да\") → дада, \"лес\".replace(\"а\",\"б\") → "
                        "лес, "

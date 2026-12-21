@@ -445,7 +445,7 @@ TEST_CASE("Gemma Auto reasons about reverse strides and limits replacement hints
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Переведи: что выведет Python print(s[::-2])"));
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output\nprint(s[::-2])\nprint(0)"));
     CHECK_FALSE(gemma_task_hint(L"Python output: print('abc'.replace('ab','c'))", false).empty());
-    CHECK(gemma_task_hint(L"Python output: print('aba'.replace('a','c',1))", false).empty());
+    CHECK_FALSE(gemma_task_hint(L"Python output: print('aba'.replace('a','c',1))", false).empty());
 }
 
 TEST_CASE("Gemma Auto keeps literal extraction and inflection hints narrow") {
@@ -458,7 +458,7 @@ TEST_CASE("Gemma Auto keeps literal extraction and inflection hints narrow") {
          {L"Поставь слово в творительный падеж множественного числа.",
           L"Объясни, как поставить в творительный падеж единственного числа.",
           L"Выведи только среднюю пару цифр из 123456.",
-          L"Python output: print('abba'.replace('bb', 'z', 1))",
+          L"Python output: print('abba'.replace('bb', 'z', 10))",
           L"Python output: print('abba'.replace('bb', x))",
           L"Python output: print('abba'.replace('bb', 'z", L"Python output: print('abba'.replace("})
         CHECK(gemma_task_hint(q, false).empty());
@@ -485,4 +485,20 @@ TEST_CASE("Gemma context selection survives settings round trips and preserves t
     const auto bad = parse_app_settings(R"({"sampling":{"gemma_context_mode":5}})");
     CHECK(rejected(bad, "sampling.gemma_context_mode"));
     CHECK(bad.settings.gemma_context_mode == 0);
+}
+
+TEST_CASE("Gemma Auto distinguishes case questions and bounded replacement") {
+    using namespace xllama;
+    for (auto q : {L"Поставь «село» в творительный падеж единственного числа.",
+                   L"Выбери: по завершению / по завершении"}) {
+        CHECK(gemma_reasoning(kGemmaAuto, q));
+        CHECK_FALSE(gemma_reasoning(0, q));
+        CHECK_FALSE(gemma_task_hint(q, true).empty());
+    }
+    for (auto q : {L"Переведи: выбери по пути / по дороге", L"Выбери по цвету",
+                   L"Поставь «дело» в творительный падеж множественного числа."})
+        CHECK_FALSE(gemma_reasoning(kGemmaAuto, q));
+    CHECK(gemma_task_hint(L"Python output: print('echo'.replace('e','i', 1))", false)
+              .find("leftmost") != std::string_view::npos);
+    CHECK(gemma_task_hint(L"Python output: print('echo'.replace('e','i', 0))", false).empty());
 }

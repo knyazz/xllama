@@ -6,3 +6,4 @@
 - Extend optional Gemma Auto to plain LAN chat and refine short Russian and Python tasks.
 - Add experimental tiled CPU attention for Gemma local windows and 24K MQA support. Refine Auto for Python slices and replacements.
 - Offer up to 32K for local Gemma Q4_0 with a first-response latency warning. Reuse CPU attention accumulators across keys and refine Auto hints for Russian and Python.
+- Restore sequential attention accumulation, tile long Gemma decode windows and refine Auto for Russian cases and Python replacements with a count of one.
