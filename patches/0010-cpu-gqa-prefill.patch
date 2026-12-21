@@ -630,9 +630,11 @@ diff --git a/src/llama-graph.h b/src/llama-graph.h
 index c1a7d36..3ffe96a 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -1267,3 +1267,4 @@ struct llm_graph_context {
+@@ -1266,5 +1266,6 @@ struct llm_graph_context {
+                 int64_t   n_kv_max,
                    float   kq_scale,
 -                    int   il) const;
 +                    int   il,
 +                bool   long_window = false) const;
 
+     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
