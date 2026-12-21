@@ -32,6 +32,8 @@
         #include "ggml_d3d12_mmv_q4_0_c16_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c4_t64_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_load_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_load_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_reduce_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_reduce_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_stream_t128_dxil.h"
@@ -605,7 +607,9 @@ bool init_gpu(Gpu& g) {
             {{kGgmlD3d12MmvQ40C8ReduceT64Dxil, kGgmlD3d12MmvQ40C8ReduceT64DxilSize},
              {kGgmlD3d12MmvQ40C8ReduceT128Dxil, kGgmlD3d12MmvQ40C8ReduceT128DxilSize}},
             {{kGgmlD3d12MmvQ40C8StreamT64Dxil, kGgmlD3d12MmvQ40C8StreamT64DxilSize},
-             {kGgmlD3d12MmvQ40C8StreamT128Dxil, kGgmlD3d12MmvQ40C8StreamT128DxilSize}}};
+             {kGgmlD3d12MmvQ40C8StreamT128Dxil, kGgmlD3d12MmvQ40C8StreamT128DxilSize}},
+            {{kGgmlD3d12MmvQ40C8LoadT64Dxil, kGgmlD3d12MmvQ40C8LoadT64DxilSize},
+             {kGgmlD3d12MmvQ40C8LoadT128Dxil, kGgmlD3d12MmvQ40C8LoadT128DxilSize}}};
         const auto create = [&](int mode) {
             for (int wd = 0; wd < 2; ++wd) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
@@ -624,7 +628,7 @@ bool init_gpu(Gpu& g) {
             return true;
         };
         const int mode = options.c8_reduce;
-        if ((mode == 1 || mode == 2) && create(mode))
+        if ((mode >= 1 && mode <= 3) && create(mode))
             g.options.c8_reduce = mode;
         else {
             g.options.c8_reduce = 0;

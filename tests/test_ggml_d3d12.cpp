@@ -1806,7 +1806,8 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     };
     CHECK(reduction(" 2\r\n").c8_reduce == 2);
     CHECK(reduction("2").prefill_columns == 1);
-    CHECK(reduction("3").c8_reduce == 0);
+    CHECK(reduction("3").c8_reduce == 3);
+    CHECK(reduction("4").c8_reduce == 0);
     CHECK(reduction("2x").c8_reduce == 0);
     CHECK(all.gemma_mqa_variant == 1);
     const auto mode = [](std::string value) {

@@ -59,7 +59,7 @@ d3d12_backend_options_from(const std::function<std::string(const char* name)>& r
         return 0;
     };
     options.gemma_mqa_variant = mode("d3d12-gemma-skip-masked.txt", '7');
-    options.c8_reduce = mode("d3d12-c8-reduce.txt", '2');
+    options.c8_reduce = mode("d3d12-c8-reduce.txt", '3');
     options.gemma_decode = d3d12_flag_enabled(read("d3d12-gemma-decode.txt"));
     options.gemma_output = d3d12_flag_enabled(read("d3d12-gemma-output.txt"));
     options.gemma_projection = d3d12_flag_enabled(read("d3d12-gemma-projection.txt"));

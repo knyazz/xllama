@@ -1914,9 +1914,10 @@ columns. Smaller batches and K quants retain the four-column policy below.
 Value `16` streams Q8 columns through four unpacked Q4_0 rows for batches
 of at least sixteen columns. Smaller batches use the `8` policy. A failed
 pipeline initialization drops that width and retains the narrower ones.
-For eight-column tiles, `d3d12-c8-reduce.txt` selects an optional two-barrier
-reduction. Mode `1` reduces eight partials per lane before the final writers
+For eight-column tiles, `d3d12-c8-reduce.txt` selects a kernel variant.
+Mode `1` uses two barriers and reduces eight partials per lane before the final writers
 finish the same addition tree. Mode `2` also streams activation columns.
+Mode `3` streams columns with the original shared-memory reduction.
 Absent or invalid values and pipeline creation failures retain the original
 eight-column kernel. The `c8_reduce` log reports the effective mode.
 
