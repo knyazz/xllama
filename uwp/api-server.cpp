@@ -880,7 +880,7 @@ CatalogueSessionPolicy catalogue_session_policy(const std::string& model) {
     static std::vector<::xllama::ManifestEntry> cache;
     const std::wstring wname = ::xllama::utf8_to_wstring(model);
     const ::xllama::ManifestEntry* entry = ::xllama::FindManifestEntry(cache, wname);
-    if (!entry) {
+    if (!entry || model == "gemma4-e2b-q40") {
         cache = ::xllama::LoadModelManifest();
         entry = ::xllama::FindManifestEntry(cache, wname);
     }

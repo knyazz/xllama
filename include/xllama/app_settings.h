@@ -80,6 +80,12 @@ inline constexpr const char kSettingsFileName[] = "settings.json";
 // Written as "schema"; 2 = sampling holds only the user's own values.
 inline constexpr int kAppSettingsSchema = 2;
 
+inline constexpr int kLastGemmaContextMode = 3;
+
+inline constexpr int gemma_context_tokens(int mode, int catalogue) {
+    return mode >= 1 && mode <= kLastGemmaContextMode ? mode * 8192 : catalogue;
+}
+
 struct AppSettings {
     std::string system_prompt = kDefaultSystemPrompt;
     std::string model; // UTF-8 catalogue id; empty = not chosen (caller falls back)
@@ -95,6 +101,7 @@ struct AppSettings {
     SamplingOverrides sampling; // the user's own values; unset = the model's
     int qwen_reply_mode = 0;
     int gemma_reply_mode = 0;
+    int gemma_context_mode = 0; // catalogue, 8K, 16K, 24K
     int n_predict = kDefaultNPredict;
     // sampling.reasoning_budget in settings.json (#680): the most tokens a
     // thinking model spends in <think> per chat turn before the app closes the

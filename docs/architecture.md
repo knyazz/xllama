@@ -1015,7 +1015,7 @@ decode uses CPU attention by default. For the Q4_0 profile, setting
 attention with at least 2048 keys. Value `3` also applies tiled decode to
 256-wide sliding windows with at least 512 keys. The local mask still excludes
 expired positions. Value `0` keeps stock CPU decode. The experimental MQA
-prefill and global decode paths accept up to 24576 keys, subject to the
+prefill and global decode paths accept up to 32768 keys, subject to the
 catalogue and session memory checks. Each group of four queries reads the
 same KV head, with FP32 partial sums over 32 keys at a time. Leave the GPU
 decode experiment off for CPU comparisons. Check `gqa_decode_nodes`.

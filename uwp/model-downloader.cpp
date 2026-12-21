@@ -10,6 +10,7 @@
 #include <winrt/Windows.System.Threading.h>
 // clang-format on
 
+    #include "xllama/app_settings.h"
     #include "xllama/atomic_file.h"
     #include "xllama/catalog_trust.h"
     #include "xllama/download_retry.h"
@@ -1151,8 +1152,16 @@ std::vector<ManifestEntry> LoadModelManifest(ManifestTrust* trust, bool include_
     }
     if (!override_entries.empty()) {
         log_output("[manifest] merging LocalState\\manifest.json override (per-entry)\n");
-        for (auto& e : override_entries)
+        for (auto& e : override_entries) {
             e.origin = ModelOrigin::Override; // what the JSON says never makes it the catalogue
+            // Resolve once for both the session loader and catalogue discovery.
+            // Never rewrite the file or apply a Gemma setting to other entries.
+            if (e.name == L"gemma4-e2b-q40" && e.kind == L"gguf") {
+                if (const auto text = read_local_file(kSettingsFileName))
+                    e.n_ctx = gemma_context_tokens(
+                        parse_app_settings(*text).settings.gemma_context_mode, e.n_ctx);
+            }
+        }
         merge_manifest_entries(entries, std::move(override_entries));
     }
     #ifndef XLLAMA_STORE_SKU

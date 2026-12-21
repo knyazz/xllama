@@ -100,8 +100,8 @@ bool stop_after(Gpu& g, D3d12InitStage stage) {
 // Reuse a single layer's buffers and keep them alive through fence retirement.
 struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 mib = 1ull << 20;
-    static constexpr UINT64 offsets[] = {0, 8 * mib, 16 * mib, 40 * mib, 64 * mib};
-    static constexpr UINT mqa_keys = 24576;
+    static constexpr UINT64 offsets[] = {0, 9 * mib, 17 * mib, 49 * mib, 81 * mib};
+    static constexpr UINT mqa_keys = 32768;
     static constexpr UINT64 scratch_bytes = offsets[4] + mqa_keys * 512ull * sizeof(std::uint16_t);
     // MQA has one KV head with at most 512 half-precision elements per row.
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[3] - offsets[2]);
@@ -304,7 +304,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             cl->SetComputeRootUnorderedAccessView(2 + i,
                                                   scratch->GetGPUVirtualAddress() + offsets[i]);
         if (decode) {
-            // The first 4096 floats hold the final result. Even 384 tiles
+            // The first 4096 floats hold the final result. Even 512 tiles
             // of 8 x 514 floats fit in the remaining space before Q.
             static_assert((4096 + (mqa_keys / 64) * 8 * 514) * sizeof(float) <= offsets[1]);
             cl->Dispatch(heads, keys / 64, 1);

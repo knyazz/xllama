@@ -404,6 +404,27 @@ TEST_CASE("Gemma hints distinguish task types and avoid documents and explicit f
     CHECK(gemma_task_hint(L"13 * 17", false).empty());
 }
 
+TEST_CASE("Gemma Auto reasons about distinct counts and range sums only in short output tasks") {
+    using namespace xllama;
+    for (auto q : {L"Python output?\nprint(len(set([1,1,3])))",
+                   L"Что выведет Python?\nprint(sum(range(2,8,2)))"}) {
+        CHECK(gemma_reasoning(kGemmaAuto, q));
+        CHECK_FALSE(gemma_reasoning(0, q));
+        CHECK_FALSE(gemma_task_hint(q, true).empty());
+        CHECK(gemma_task_hint(q, false).empty());
+    }
+    CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output JSON: print(len(set(s)))"));
+    CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output?\nx=1\nprint(sum(range(x)))"));
+    CHECK_FALSE(gemma_task_hint(L"81/3 Только число.", true).empty());
+    CHECK(gemma_task_hint(L"81/3", true).empty());
+    for (auto q : {L"Исправь фразу. Если ошибок нет, напиши ОК.",
+                   L"В слове какой знак между буквами? Только знак.",
+                   L"Пятый слева который справа? Цифрой."})
+        CHECK_FALSE(gemma_task_hint(q, false).empty());
+    CHECK(gemma_task_hint(L"Что слева и справа?", false).empty());
+    CHECK(gemma_task_hint(L"Исправь текст", false).empty());
+}
+
 TEST_CASE("Gemma LAN Auto respects explicit choices and structured replies") {
     using namespace xllama;
     CHECK(gemma_lan_auto_allowed({}, false, ""));
@@ -425,4 +446,26 @@ TEST_CASE("Gemma Auto reasons about reverse strides and limits character hints")
     CHECK_FALSE(gemma_reasoning(kGemmaAuto, L"Python output\nprint(s[::-2])\nprint(0)"));
     CHECK(gemma_task_hint(L"Python output: print('abc'.replace('ab','c'))", false).empty());
     CHECK(gemma_task_hint(L"Python output: print('aba'.replace('a','c',1))", false).empty());
+}
+
+TEST_CASE("Gemma context selection survives settings round trips and preserves the catalogue") {
+    using namespace xllama;
+    const auto legacy = parse_app_settings("{}").settings;
+    CHECK(legacy.gemma_context_mode == 0);
+    CHECK(format_app_settings(legacy).find("gemma_context_mode") == std::string::npos);
+    CHECK(gemma_context_tokens(0, 32768) == 32768);
+    CHECK(gemma_context_tokens(4, 12288) == 12288);
+    for (int i = 1; i <= 3; ++i) {
+        auto cfg = legacy;
+        cfg.gemma_context_mode = i;
+        CHECK_FALSE(cfg == legacy);
+        cfg.gemma_reply_mode = kGemmaAuto;
+        cfg.qwen_reply_mode = 4;
+        const auto loaded = parse_app_settings(format_app_settings(cfg));
+        CHECK(loaded.settings == cfg);
+        CHECK(gemma_context_tokens(loaded.settings.gemma_context_mode, 12288) == i * 8192);
+    }
+    const auto bad = parse_app_settings(R"({"sampling":{"gemma_context_mode":4}})");
+    CHECK(rejected(bad, "sampling.gemma_context_mode"));
+    CHECK(bad.settings.gemma_context_mode == 0);
 }

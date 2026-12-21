@@ -75,6 +75,7 @@ xllama::AppSettings MainPageController::CurrentSettings() const {
     s.sampling = m_sampling;
     s.qwen_reply_mode = m_qwen_reply_mode;
     s.gemma_reply_mode = m_gemma_reply_mode;
+    s.gemma_context_mode = m_gemma_context_mode;
     s.n_predict = m_n_predict;
     s.reasoning_budget = m_reasoning_budget;
     s.dictation_language = m_dictation_language;
@@ -106,6 +107,7 @@ void MainPageController::LoadSettings() {
         m_sampling = s.sampling;
         m_qwen_reply_mode = s.qwen_reply_mode;
         m_gemma_reply_mode = s.gemma_reply_mode;
+        m_gemma_context_mode = s.gemma_context_mode;
         m_n_predict = s.n_predict;
         m_reasoning_budget = s.reasoning_budget;
         m_dictation_language = s.dictation_language;
@@ -387,11 +389,19 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
          {L"Быстрый", L"Авто · до 512 при рассуждении", L"Рассуждение · всего 512"})
         gemmaBox.Items().Append(winrt::box_value(winrt::hstring(label)));
     gemmaBox.SelectedIndex(m_gemma_reply_mode);
-    auto sync_reply = [replyBox, gemmaBox, manual_limits, model_keys, budgetToggle,
+    winrt::Windows::UI::Xaml::Controls::ComboBox contextBox;
+    contextBox.Header(winrt::box_value(L"Gemma · контекст"));
+    contextBox.HorizontalAlignment(HorizontalAlignment::Stretch);
+    contextBox.FontSize(16);
+    for (const auto* label : {L"Как в каталоге", L"8K · 8192", L"16K · 16384", L"24K · 24576"})
+        contextBox.Items().Append(winrt::box_value(winrt::hstring(label)));
+    contextBox.SelectedIndex(m_gemma_context_mode);
+    auto sync_reply = [replyBox, gemmaBox, contextBox, manual_limits, model_keys, budgetToggle,
                        budgetSlider](int idx) {
         const bool gemma = idx >= 0 && idx < static_cast<int>(model_keys.size()) &&
                            ::xllama::model_is_gemma4_e2b_q40(
                                ::xllama::wstring_to_utf8(model_keys[static_cast<size_t>(idx)]));
+        contextBox.Visibility(gemma ? Visibility::Visible : Visibility::Collapsed);
         gemmaBox.Visibility(gemma ? Visibility::Visible : Visibility::Collapsed);
         const bool available =
             idx >= 0 && idx < static_cast<int>(model_keys.size()) &&
@@ -923,6 +933,7 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     panel.Children().Append(modelBox);
     panel.Children().Append(replyBox);
     panel.Children().Append(gemmaBox);
+    panel.Children().Append(contextBox);
     #ifndef XLLAMA_STORE_SKU
     panel.Children().Append(loraStatus);
     #endif
@@ -1120,6 +1131,8 @@ winrt::fire_and_forget MainPageController::ShowSettings() {
     // Slider first — model switch may override with a catalogue n_predict
     // (#223). The slider still shows the previous model’s value
     // until Settings is reopened, so a stale read must not clobber the knob.
+    if (contextBox.SelectedIndex() >= 0)
+        self->m_gemma_context_mode = contextBox.SelectedIndex();
     if (gemmaBox.SelectedIndex() >= 0)
         self->m_gemma_reply_mode = gemmaBox.SelectedIndex();
     if (replyBox.SelectedIndex() >= 0)

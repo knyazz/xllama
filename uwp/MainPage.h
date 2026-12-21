@@ -436,6 +436,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     ::xllama::SamplingOverrides m_sampling;
     int m_qwen_reply_mode{0};
     int m_gemma_reply_mode{0};
+    int m_gemma_context_mode{0};
     bool m_gemma_thinking{false};
     std::string_view m_gemma_hint{};
     int m_n_predict{::xllama::kDefaultNPredict};

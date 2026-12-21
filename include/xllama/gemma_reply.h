@@ -34,8 +34,10 @@ inline bool gemma_reasoning(int mode, std::wstring_view text) {
     const auto q = gemma_lower(text);
     const auto has = [&](std::wstring_view part) { return q.find(part) != q.npos; };
     // Allow a short Python output question to include the example on
-    // its own line. Never run the code. A reverse slice needs index tracking.
-    if (has(L"python") && has(L"print(") && has(L"::-") &&
+    // its own line. Never run the code. Slices, ranges and distinct counts can need intermediate
+    // steps.
+    if (has(L"python") && has(L"print(") &&
+        (has(L"::-") || has(L"print(len(set(") || has(L"print(sum(range(")) &&
         (has(L"выведет") || has(L"output") || has(L"what does")) && !has(L"json") &&
         !has(L"переведи") && !has(L"translate") && !has(L"повтори") && !has(L"repeat") &&
         q.find(L'\n') == q.rfind(L'\n'))
@@ -94,6 +96,18 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
     if (reasoning && (has(L"да/нет") || has(L"да или нет") || has(L"день недели")))
         return " Keep reasoning brief. Use only the essential steps. For Russian common nouns and "
                "yes/no answers use lowercase.";
+    if (reasoning && has(L"python")) {
+        if (has(L"print(len(set("))
+            return " Example: len(set(\"hello\")) is 4 because the distinct letters are h,e,l,o. "
+                   "Count each different element once.";
+        if (has(L"print(sum(range("))
+            return " Expand the Python range first. Example: sum(range(3,10,2)) = 3+5+7+9 = 24. "
+                   "Return just stdout.";
+    }
+    if (reasoning && has(L"только число") && !has(L"\n") && q.find_first_of(L"+-*/") != q.npos &&
+        q.find_first_of(L"0123456789") != q.npos)
+        return " Use a single short calculation in your reasoning. Do not repeat the problem. "
+               "Return just the number.";
     if (reasoning)
         return {};
     // Keep the character example away from substring and count-limited replacements.
@@ -102,16 +116,26 @@ inline std::string_view gemma_task_hint(std::wstring_view text, bool reasoning) 
     const bool simple = args.size() >= 5 && (args[0] == L'"' || args[0] == L'\'') &&
                         args[2] == args[0] && args[3] == L',' && args.rfind(L',') == 3;
     if (has(L"python") && simple && (has(L"выведет") || has(L"output") || has(L"print(")))
-        return " Метод строки replace заменяет только первый аргумент вторым. Например, "
-               "\"дом\".replace(\"о\",\"ы\") даёт дым. Оставь остальные символы на своих местах.";
+        return " Python str.replace returns a new string. Replace all non-overlapping occurrences "
+               "from left to right. If there are no matches, print the original string unchanged. "
+               "Example: \"dodo\".replace(\"do\",\"b\") prints bb.";
     if (has(L"python") && has(L"bool(") && (has(L"выведет") || has(L"output") || has(L"print(")))
         return " In Python, bool of any nonempty string is True, regardless of its contents.";
     if (has(L"\n"))
         return {};
+    if (has(L"исправь") && has(L"если ошибок нет") && has(L"напиши"))
+        return " При проверке текста сначала определи, есть ли ошибка. Если ошибок нет, верни "
+               "именно указанный маркер без изменений.";
+    if (has(L"в слове") && has(L"какой знак между") && has(L"только"))
+        return " Примеры: в слове «съёмка» между с и ё — ъ, в слове «бельё» между л и ё — ь. "
+               "Ответь одним знаком.";
+    if (has(L"слева") && has(L"справа") && has(L"цифрой") && (has(L"котор") || has(L"какой по сч")))
+        return " Считай с единицы. Пример: если всего 7 предметов, то второй слева будет шестым "
+               "справа, так как 7 − 2 + 1 = 6.";
     if (has(L"кратк") && has(L"прилагательн") && has(L"женск") && !has(L"множествен"))
         return " Примеры кратких прилагательных женского рода: красивый — красива, быстрый — "
                "быстра, строгий — строга, умный — умна, верный — верна, вольный — вольна. Ответь "
-               "только краткой формой.";
+               "только краткой формой. Не пиши полную форму на -ая или -яя.";
     if (has(L"внутри кавычек") && !has(L"с кавычками"))
         return " Извлекай содержимое без внешних кавычек, точно сохраняя внутренний текст. "
                "Например, «Дом!» → Дом!";
