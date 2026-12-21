@@ -50,7 +50,11 @@ d3d12_backend_options_from(const std::function<std::string(const char* name)>& r
     options.segment = d3d12_flag_enabled(read("d3d12-segment.txt"));
     options.rms_norm = options.segment;
     options.swiglu = d3d12_flag_enabled(read("d3d12-swiglu.txt"));
-    options.gemma_skip_masked = d3d12_flag_enabled(read("d3d12-gemma-skip-masked.txt"));
+    const auto variant = read("d3d12-gemma-skip-masked.txt");
+    const auto first = variant.find_first_not_of(" \t\r\n");
+    if (first != std::string::npos && first == variant.find_last_not_of(" \t\r\n") &&
+        variant[first] >= '1' && variant[first] <= '6')
+        options.gemma_mqa_variant = variant[first] - '0';
     options.gemma_decode = d3d12_flag_enabled(read("d3d12-gemma-decode.txt"));
     options.gemma_output = d3d12_flag_enabled(read("d3d12-gemma-output.txt"));
     options.gemma_projection = d3d12_flag_enabled(read("d3d12-gemma-projection.txt"));

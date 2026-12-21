@@ -1760,7 +1760,7 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK_FALSE(none.swiglu);
     CHECK_FALSE(none.flash_decode);
     CHECK_FALSE(none.gemma_decode);
-    CHECK_FALSE(none.gemma_skip_masked);
+    CHECK(none.gemma_mqa_variant == 0);
     CHECK_FALSE(none.gemma_projection);
     CHECK_FALSE(none.gemma_output);
     // The backend reads exactly these files, each once.
@@ -1781,7 +1781,18 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(all.gpu_quant);
     CHECK(all.dispatch_timing);
     CHECK(all.prefill_columns == 4);
-    CHECK(all.gemma_skip_masked);
+    CHECK(all.gemma_mqa_variant == 1);
+    const auto mode = [](std::string value) {
+        return xllama::d3d12_backend_options_from([&](const char* name) {
+                   return std::string(name) == "d3d12-gemma-skip-masked.txt" ? value
+                                                                             : std::string{};
+               })
+            .gemma_mqa_variant;
+    };
+    for (int n = 2; n <= 6; ++n)
+        CHECK(mode(" " + std::to_string(n) + "\r\n") == n);
+    for (auto invalid : {"0", "7", "12", "2 3", "-1", "3x"})
+        CHECK(mode(invalid) == 0);
     CHECK(all.segment);
     CHECK(all.rms_norm);
     CHECK(all.swiglu);

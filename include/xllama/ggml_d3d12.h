@@ -162,7 +162,7 @@ struct D3d12BackendOptions {
     bool gemma_output = false;
     bool gemma_projection = false;
     bool gemma_decode = false;
-    bool gemma_skip_masked = false;
+    int gemma_mqa_variant = 0;
     bool flash_decode = false; // d3d12-flash-decode.txt = 1
 };
 

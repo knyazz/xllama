@@ -14,8 +14,11 @@
         #include "ggml_d3d12_flash_decode_dxil.h"
         #include "ggml_d3d12_flash_mqa256_dxil.h"
         #include "ggml_d3d12_flash_mqa512_dxil.h"
+        #include "ggml_d3d12_flash_mqa_global512_dxil.h"
+        #include "ggml_d3d12_flash_mqa_local256_dxil.h"
         #include "ggml_d3d12_flash_mqa_skip256_dxil.h"
         #include "ggml_d3d12_flash_mqa_skip512_dxil.h"
+        #include "ggml_d3d12_flash_mqa_stream512_dxil.h"
         #include "ggml_d3d12_flash_prefill_dxil.h"
         #include "ggml_d3d12_gemma_proj_dxil.h"
         #include "ggml_d3d12_get_rows_q6_k_dxil.h"
@@ -113,7 +116,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
     ComPtr<ID3D12PipelineState> local_mqa, global_mqa, partial, merge;
-    bool skip_masked = false;
+    int mqa_variant = 0;
     unsigned decode_calls = 0;
     unsigned local_calls = 0, global_calls = 0;
     unsigned calls = 0;
@@ -133,7 +136,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             err = "budget";
             return false;
         }
-        skip_masked = g.options.gemma_skip_masked;
+        mqa_variant = g.options.gemma_mqa_variant;
         device = g.device;
         queue = g.queue;
         if (!init_queue(&err) || !init_list(&err) || !close_list(err))
@@ -261,9 +264,17 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             if (!target) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
                 desc.pRootSignature = root.Get();
-                if (skip_masked && dim == 256)
+                if (dim == 256 && (mqa_variant == 2 || mqa_variant == 4 || mqa_variant == 6))
+                    desc.CS = {kGgmlD3d12FlashMqaLocal256Dxil, kGgmlD3d12FlashMqaLocal256DxilSize};
+                else if (dim == 512 && (mqa_variant == 3 || mqa_variant == 4))
+                    desc.CS = {kGgmlD3d12FlashMqaGlobal512Dxil,
+                               kGgmlD3d12FlashMqaGlobal512DxilSize};
+                else if (dim == 512 && (mqa_variant == 5 || mqa_variant == 6))
+                    desc.CS = {kGgmlD3d12FlashMqaStream512Dxil,
+                               kGgmlD3d12FlashMqaStream512DxilSize};
+                else if (mqa_variant && dim == 256)
                     desc.CS = {kGgmlD3d12FlashMqaSkip256Dxil, kGgmlD3d12FlashMqaSkip256DxilSize};
-                else if (skip_masked)
+                else if (mqa_variant)
                     desc.CS = {kGgmlD3d12FlashMqaSkip512Dxil, kGgmlD3d12FlashMqaSkip512DxilSize};
                 else if (dim == 256)
                     desc.CS = {kGgmlD3d12FlashMqa256Dxil, kGgmlD3d12FlashMqa256DxilSize};
@@ -370,7 +381,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                        " reference_abs=" + std::to_string(reference_error) + " decode512=" +
                        std::to_string(decode_calls) + " mqa256=" + std::to_string(local_calls) +
                        " mqa512=" + std::to_string(global_calls) +
-                       " skip_masked=" + std::to_string(skip_masked) + "\n");
+                       " skip_masked=" + std::to_string(mqa_variant != 0) +
+                       " mqa_variant=" + std::to_string(mqa_variant) + "\n");
         return true;
     }
 };
@@ -680,7 +692,7 @@ bool init_gpu(Gpu& g) {
                (g.pipelines.pso_flash_decode ? "1" : "0") + "\n");
     g.options.gemma_output =
         options.gemma_output && d3d12_optional_mmv_ready(GGML_TYPE_Q8_0, g.pipelines.optional_mmv);
-    g.options.gemma_skip_masked = options.gemma_skip_masked;
+    g.options.gemma_mqa_variant = options.gemma_mqa_variant;
     g.options.gemma_decode = options.gemma_decode;
     if (options.gemma_projection) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
