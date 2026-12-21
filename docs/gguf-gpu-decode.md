@@ -1914,6 +1914,12 @@ columns. Smaller batches and K quants retain the four-column policy below.
 Value `16` streams Q8 columns through four unpacked Q4_0 rows for batches
 of at least sixteen columns. Smaller batches use the `8` policy. A failed
 pipeline initialization drops that width and retains the narrower ones.
+For eight-column tiles, `d3d12-c8-reduce.txt` selects an optional two-barrier
+reduction. Mode `1` reduces eight partials per lane before the final writers
+finish the same addition tree. Mode `2` also streams activation columns.
+Absent or invalid values and pipeline creation failures retain the original
+eight-column kernel. The `c8_reduce` log reports the effective mode.
+
 Set `d3d12-gemma-skip-masked.txt` to `1` to skip fully masked 16 by 32 tiles
 during GPU MQA prefill. Remove it to use the original attention shaders.
 Experimental MQA modes use the same file. Mode `2` caches local queries in

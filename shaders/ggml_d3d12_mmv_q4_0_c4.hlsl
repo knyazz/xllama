@@ -44,7 +44,15 @@ uint centered(uint x) {
 
 // Keep the single-column reduction order, sharing each synchronization
 // across all columns. At most 32 KiB for 128 threads.
+#ifdef STRIPED
+// Each column gets 8 or 16 lanes. Pad the pitch by one vector so
+// independent columns at a shared offset map to different LDS banks.
+#define STRIPES (NUM_THREADS / NUM_COLS)
+groupshared float4 tile_sum[NUM_COLS][NUM_THREADS + 1];
+groupshared float partial[NUM_COLS][STRIPES + 1][NUM_ROWS];
+#else
 groupshared float4 tile_sum[NUM_COLS][NUM_THREADS];
+#endif
 
 [numthreads(NUM_THREADS, 1, 1)]
 void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
@@ -63,9 +71,9 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             acc[c][r] = 0.0;
 
     for (uint blk = ix; blk < nchunk; blk += IN_FLIGHT) {
-#ifdef C16
+#if defined(C16) || defined(STREAM_X)
         // Keep four unpacked weight rows live. Stream one activation column
-        // at a time instead of retaining 16 sets of Q8 words and scales.
+        // at a time instead of retaining all sets of Q8 words and scales.
         uint4 w[NUM_ROWS];
         float scale[NUM_ROWS];
         [unroll]
@@ -146,6 +154,41 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
     for (uint c = 0; c < NUM_COLS; ++c)
         tile_sum[c][tid] = float4(acc[c][0], acc[c][1], acc[c][2], acc[c][3]);
     GroupMemoryBarrierWithGroupSync();
+#ifdef STRIPED
+    // First three levels of the same descending-stride tree in registers.
+    // Every lane reduces eight vectors for one (column, stripe) pair.
+    const uint column = tid / STRIPES;
+    const uint stripe = tid % STRIPES;
+    float4 v[4];
+    [unroll]
+    for (uint j = 0; j < 4; ++j) {
+        const uint t = stripe + j * STRIPES;
+        v[j] = tile_sum[column][t] + tile_sum[column][t + NUM_THREADS / 2];
+    }
+    const float4 sum = (v[0] + v[2]) + (v[1] + v[3]);
+    [unroll]
+    for (uint r = 0; r < NUM_ROWS; ++r)
+        partial[column][stripe][r] = sum[r];
+    GroupMemoryBarrierWithGroupSync();
+
+    // Each writer completes one scalar tree. No cross-wave lane assumptions.
+    if (tid < NUM_COLS * NUM_ROWS) {
+        const uint c = tid / NUM_ROWS;
+        const uint r = tid % NUM_ROWS;
+        float values[STRIPES];
+        [unroll]
+        for (uint j = 0; j < STRIPES; ++j)
+            values[j] = partial[c][j][r];
+        [unroll]
+        for (uint step = STRIPES / 2; step > 0; step >>= 1) {
+            [unroll]
+            for (uint j = 0; j < step; ++j)
+                values[j] += values[j + step];
+        }
+        if (col0 + c < ncols && row0 + r < n)
+            Y[(col0 + c) * y_stride + row0 + r] = values[0];
+    }
+#else
     [unroll]
     for (uint stride = NUM_THREADS / 2u; stride > 1u; stride >>= 1u) {
         if (tid < stride) {
@@ -163,4 +206,5 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         if (col0 + c < ncols && row0 + r < n)
             Y[(col0 + c) * y_stride + row0 + r] = tile_sum[c][0][r] + tile_sum[c][1][r];
     }
+#endif
 }

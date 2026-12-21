@@ -50,11 +50,16 @@ d3d12_backend_options_from(const std::function<std::string(const char* name)>& r
     options.segment = d3d12_flag_enabled(read("d3d12-segment.txt"));
     options.rms_norm = options.segment;
     options.swiglu = d3d12_flag_enabled(read("d3d12-swiglu.txt"));
-    const auto variant = read("d3d12-gemma-skip-masked.txt");
-    const auto first = variant.find_first_not_of(" \t\r\n");
-    if (first != std::string::npos && first == variant.find_last_not_of(" \t\r\n") &&
-        variant[first] >= '1' && variant[first] <= '7')
-        options.gemma_mqa_variant = variant[first] - '0';
+    const auto mode = [&](const char* name, char last) {
+        const auto value = read(name);
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first != std::string::npos && first == value.find_last_not_of(" \t\r\n") &&
+            value[first] >= '1' && value[first] <= last)
+            return value[first] - '0';
+        return 0;
+    };
+    options.gemma_mqa_variant = mode("d3d12-gemma-skip-masked.txt", '7');
+    options.c8_reduce = mode("d3d12-c8-reduce.txt", '2');
     options.gemma_decode = d3d12_flag_enabled(read("d3d12-gemma-decode.txt"));
     options.gemma_output = d3d12_flag_enabled(read("d3d12-gemma-output.txt"));
     options.gemma_projection = d3d12_flag_enabled(read("d3d12-gemma-projection.txt"));

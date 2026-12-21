@@ -1781,12 +1781,12 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK_FALSE(none.gemma_output);
     // The backend reads exactly these files, each once.
     std::sort(asked.begin(), asked.end());
-    CHECK(asked == std::vector<std::string>{"d3d12-bias-add.txt", "d3d12-dispatch-timing.txt",
-                                            "d3d12-flash-decode.txt", "d3d12-gemma-decode.txt",
-                                            "d3d12-gemma-output.txt", "d3d12-gemma-projection.txt",
-                                            "d3d12-gemma-skip-masked.txt", "d3d12-gpu-quant.txt",
-                                            "d3d12-prefill-columns.txt", "d3d12-rope.txt",
-                                            "d3d12-segment.txt", "d3d12-swiglu.txt"});
+    CHECK(asked == std::vector<std::string>{
+                       "d3d12-bias-add.txt", "d3d12-c8-reduce.txt", "d3d12-dispatch-timing.txt",
+                       "d3d12-flash-decode.txt", "d3d12-gemma-decode.txt", "d3d12-gemma-output.txt",
+                       "d3d12-gemma-projection.txt", "d3d12-gemma-skip-masked.txt",
+                       "d3d12-gpu-quant.txt", "d3d12-prefill-columns.txt", "d3d12-rope.txt",
+                       "d3d12-segment.txt", "d3d12-swiglu.txt"});
 
     const auto all = xllama::d3d12_backend_options_from([](const char* name) {
         return std::string(name) == "d3d12-prefill-columns.txt" ? std::string(" 4\n")
@@ -1797,6 +1797,17 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(all.gpu_quant);
     CHECK(all.dispatch_timing);
     CHECK(all.prefill_columns == 4);
+    CHECK(none.c8_reduce == 0);
+    CHECK(all.c8_reduce == 1);
+    const auto reduction = [](const char* value) {
+        return xllama::d3d12_backend_options_from([&](const char* name) {
+            return std::string(name) == "d3d12-c8-reduce.txt" ? std::string(value) : std::string{};
+        });
+    };
+    CHECK(reduction(" 2\r\n").c8_reduce == 2);
+    CHECK(reduction("2").prefill_columns == 1);
+    CHECK(reduction("3").c8_reduce == 0);
+    CHECK(reduction("2x").c8_reduce == 0);
     CHECK(all.gemma_mqa_variant == 1);
     const auto mode = [](std::string value) {
         return xllama::d3d12_backend_options_from([&](const char* name) {
