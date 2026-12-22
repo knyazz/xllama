@@ -13,3 +13,4 @@ patches/onnxruntime-*.patch -text
 # Preserve unified-diff context bytes on Windows checkouts.
 patches/0009-lfm2-flash-projection-order.patch text eol=lf
 patches/0010-cpu-gqa-prefill.patch text eol=lf
+patches/0011-inkling2-loop.patch text eol=lf

@@ -21,6 +21,9 @@
 #include <roapi.h> // RoInitialize — WinRT MTA (see wWinMain)
 #ifndef XLLAMA_STORE_SKU
 #include "api-server.h"
+#ifdef XLLAMA_USE_LLAMA
+#include "llama.h"
+#endif
 #include "xllama/benchmark_identity.h"
 #include "xllama/app_settings.h"
 #include "xllama/d3d12_fault_probe.h"
@@ -500,6 +503,100 @@ static std::wstring flag_path_if_present(const wchar_t* name) {
     return {};
 }
 
+        #ifdef XLLAMA_USE_LLAMA
+// Private headless import. Accept only the pinned file assembled from exact-size
+// parts. The separate staging folder and exclusive creation protect existing files.
+static void inspect_inkling(std::string& body) {
+    using namespace winrt::Windows::Security::Cryptography;
+    using namespace winrt::Windows::Security::Cryptography::Core;
+    namespace fs = std::filesystem;
+    const fs::path models =
+        fs::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models";
+    const auto target = models / L"inkling2-mini-iq1s" / L"Inkling-2-Mini-UD-IQ1_S.gguf";
+    constexpr uint64_t bytes = 7764293056ull;
+    constexpr uint64_t extent = 256ull << 20;
+    const auto expected = L"17a7ff34acb0e1fe878309962458e0633172c7f93ffe3b1c4f5f6b317dc317db";
+    const auto provider = HashAlgorithmProvider::OpenAlgorithm(HashAlgorithmNames::Sha256());
+    const auto hash = provider.CreateHash();
+    std::vector<uint8_t> buffer(1024 * 1024);
+    auto source = target;
+    if (!fs::exists(target)) {
+        const auto temp = models / L"inkling2-stage" / L"import.tmp";
+        if (fs::space(models).available < bytes + (512ull << 20)) {
+            body += "inkling.space_low=1\r\n";
+            return;
+        }
+        HANDLE raw = CreateFile2(temp.c_str(), GENERIC_WRITE, 0, CREATE_NEW, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) {
+            body += "inkling.create_failed=1\r\n";
+            return;
+        }
+        winrt::handle out{raw};
+        uint64_t left = bytes;
+        for (int i = 0; left; ++i) {
+            const auto part = models / L"inkling2-stage" / ("part-" + std::to_string(i) + ".bin");
+            uint64_t remain = left < extent ? left : extent;
+            if (fs::file_size(part) != remain) {
+                body += "inkling.bad_length=" + std::to_string(i) + "\r\n";
+                return;
+            }
+            std::ifstream in(part, std::ios::binary);
+            left -= remain;
+            while (remain) {
+                const auto n = static_cast<DWORD>(remain < buffer.size() ? remain : buffer.size());
+                DWORD written = 0;
+                if (!in.read(reinterpret_cast<char*>(buffer.data()), n) ||
+                    !WriteFile(out.get(), buffer.data(), n, &written, nullptr) || written != n) {
+                    body += "inkling.copy_failed=" + std::to_string(i) + "\r\n";
+                    return;
+                }
+                remain -= n;
+            }
+        }
+        out.close();
+        if (fs::exists(target))
+            return;
+        source = temp;
+    }
+    if (fs::file_size(source) != bytes)
+        return;
+    std::ifstream in(source, std::ios::binary);
+    for (uint64_t left = bytes; left;) {
+        const auto n = static_cast<size_t>(left < buffer.size() ? left : buffer.size());
+        if (!in.read(reinterpret_cast<char*>(buffer.data()), n))
+            return;
+        hash.Append(CryptographicBuffer::CreateFromByteArray(
+            winrt::array_view<const uint8_t>(buffer.data(), buffer.data() + n)));
+        left -= n;
+    }
+    in.close();
+    const auto digest = CryptographicBuffer::EncodeToHexString(hash.GetValueAndReset());
+    body += "inkling.sha256=" + winrt::to_string(digest) + "\r\n";
+    if (_wcsicmp(digest.c_str(), expected))
+        return;
+    if (source != target) {
+        if (fs::exists(target))
+            return;
+        fs::rename(source, target);
+    }
+    llama_backend_init();
+    auto params = llama_model_default_params();
+    params.no_alloc = true;
+    params.use_extra_bufts = false;
+    params.n_gpu_layers = 0;
+    params.load_mode = LLAMA_LOAD_MODE_NONE;
+    auto* model = llama_model_load_from_file(target.u8string().c_str(), params);
+    if (model) {
+        body += "inkling.layers=" + std::to_string(llama_model_n_layer(model)) + "\r\n";
+        body +=
+            "inkling.vocab=" + std::to_string(llama_vocab_n_tokens(llama_model_get_vocab(model))) +
+            "\r\n";
+        llama_model_free(model);
+    }
+    llama_backend_free();
+}
+        #endif
+
 // Restrict the probe to fixed public test names. Never log paths or file contents.
 static void run_storage_probe() {
     std::string body;
@@ -681,6 +778,13 @@ static void run_storage_probe() {
                 "\r\n";
     };
     try {
+        #ifdef XLLAMA_USE_LLAMA
+        if (::xllama::read_local_int("inkling-import.txt", 0) == 1) {
+            inspect_inkling(body);
+            ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
+            return;
+        }
+        #endif
         probe("local", ApplicationData::Current().LocalFolder().Path().c_str(), L"manifest.json");
         probe("dev", L"D:\\DevelopmentFiles", L"xllama-probe.gguf");
         sample("q4_local",
