@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -168,6 +169,7 @@ struct Routed {
     std::string name;
     MoeExpertTensor descriptor;
     int64_t ne[4];
+    size_t bytes = 0, pool = 0, index = 0;
     bool bound = false;
 };
 
@@ -179,7 +181,8 @@ struct MoeExpertStream::Impl {
     std::vector<Routed> routed;
     std::unordered_map<std::string, size_t> by_name;
     std::unordered_map<const ggml_tensor*, size_t> by_tensor;
-    std::unique_ptr<MoeExpertCache> cache;
+    std::vector<std::unique_ptr<MoeExpertCache>> pools;
+    MoeCacheCounters totals{};
     MoeExpertCache::Lease lease;
     const std::atomic_bool* stop = nullptr;
     std::string error;
@@ -190,7 +193,7 @@ struct MoeExpertStream::Impl {
     explicit Impl(const std::string& path) : reader(path) {}
     ~Impl() {
         lease.reset();
-        cache.reset();
+        pools.clear();
         ggml_backend_cpu_expert_stream_buffer_type_free(buft);
     }
 
@@ -225,7 +228,8 @@ struct MoeExpertStream::Impl {
                 throw std::logic_error(std::string("unbound expert tensor ") + ggml_get_name(t));
             if (expert < 0)
                 throw std::out_of_range("negative expert id");
-            lease = cache->acquire(it->second, static_cast<uint64_t>(expert), stop);
+            auto& r = routed.at(it->second);
+            lease = pools.at(r.pool)->acquire(r.index, static_cast<uint64_t>(expert), stop);
             return lease.data();
         } catch (const std::exception& e) {
             error = std::string(ggml_get_name(t)) + " expert " + std::to_string(expert) + ": " +
@@ -297,6 +301,7 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
             throw std::runtime_error("expert tensor " + name + " is not packed expert-major");
         Routed r;
         r.name = name;
+        r.bytes = t->nb[2];
         r.descriptor = {*role,
                         t->type,
                         static_cast<uint64_t>(t->ne[0]),
@@ -313,20 +318,36 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
     if (impl->routed.empty())
         throw std::runtime_error("the GGUF has no routed expert tensor");
 
-    std::vector<MoeExpertTensor> descriptors;
-    descriptors.reserve(impl->routed.size());
-    for (const auto& r : impl->routed)
-        descriptors.push_back(r.descriptor);
-    const size_t need =
-        MoeExpertCache::required_bytes(descriptors.size(), options.slots, slot_bytes);
-    if (options.budget_bytes && need > options.budget_bytes)
-        throw std::runtime_error("the expert cache needs " + std::to_string(need) +
-                                 " bytes, above the budget of " +
-                                 std::to_string(options.budget_bytes));
-    // The cache validates every extent against the file and allocates its arena here.
-    impl->cache =
-        std::make_unique<MoeExpertCache>(impl->reader, impl->reader.bytes(), descriptors.data(),
-                                         descriptors.size(), options.slots, slot_bytes, need);
+    // Zero slots selects size classes only for the budgeted Inkling experiment.
+    const bool grouped = arch == "inkling2_loop" && !options.slots && options.budget_bytes;
+    std::map<size_t, std::vector<size_t>> groups;
+    for (size_t i = 0; i < impl->routed.size(); ++i)
+        groups[grouped ? impl->routed[i].bytes : slot_bytes].push_back(i);
+    size_t need = 0;
+    for (auto& item : groups) {
+        const size_t size = item.first;
+        std::vector<MoeExpertTensor> desc;
+        size_t count = 0;
+        for (auto id : item.second) {
+            auto& r = impl->routed[id];
+            r.pool = impl->pools.size();
+            r.index = desc.size();
+            desc.push_back(r.descriptor);
+            count += r.descriptor.experts;
+        }
+        const size_t slots = grouped
+                                 ? static_cast<size_t>(static_cast<double>(options.budget_bytes) *
+                                                       count / impl->plan.routed_bytes)
+                                 : options.slots;
+        size_t bytes = MoeExpertCache::required_bytes(desc.size(), slots, size);
+        if (options.budget_bytes && bytes > options.budget_bytes - need)
+            throw std::runtime_error("the expert cache needs " + std::to_string(need + bytes) +
+                                     " bytes, above the budget of " +
+                                     std::to_string(options.budget_bytes));
+        need += bytes;
+        impl->pools.push_back(std::make_unique<MoeExpertCache>(
+            impl->reader, impl->reader.bytes(), desc.data(), desc.size(), slots, size, bytes));
+    }
 
     impl->plan.arch = arch;
     impl->plan.routed_tensors = impl->routed.size();
@@ -378,7 +399,18 @@ const std::string& MoeExpertStream::error() const noexcept {
 }
 
 const MoeCacheCounters& MoeExpertStream::counters() const noexcept {
-    return impl_->cache->counters();
+    auto& sum = impl_->totals;
+    sum = {};
+    for (auto& p : impl_->pools) {
+        const auto& c = p->counters();
+        sum.requests += c.requests;
+        sum.hits += c.hits;
+        sum.requested_bytes += c.requested_bytes;
+        sum.hit_bytes += c.hit_bytes;
+        sum.logical_read_bytes += c.logical_read_bytes;
+        sum.evictions += c.evictions;
+    }
+    return sum;
 }
 
 } // namespace xllama
