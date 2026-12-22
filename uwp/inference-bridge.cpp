@@ -514,6 +514,28 @@ void run_diskbw(const std::string& hardware) {
 #ifdef XLLAMA_UWP
     const std::string host = ::xllama::declared_benchmark_host(hardware);
     log_output("[xllama] diskbw: measuring sandboxed NVMe read bandwidth\n");
+    // Read-only expert I/O proxy. Never create or remove a model file.
+    if (::xllama::read_local_int("expert-io.txt", 0) == 1) {
+        const auto model = resolve_local_path("models\\gemma4-e2b-q40\\gemma-4-E2B-it-Q4_0.gguf");
+        std::error_code ec;
+        const auto available = std::filesystem::space(utf8_to_wstring(model), ec).available;
+        std::string csv = ::xllama::diskbw_csv_header();
+        if (!ec)
+            log_output("[xllama] expert-io: available_bytes=" + std::to_string(available) + "\n");
+        for (int mib : {1, 2}) {
+            for (int threads : {1, 4}) {
+                const auto r = ::xllama::measure_diskbw(model, 2560ULL << 20,
+                                                        static_cast<std::size_t>(mib) << 20, true,
+                                                        threads, 2, true);
+                if (r.error_msg.empty())
+                    csv += ::xllama::format_diskbw_row(r, host.c_str());
+                else
+                    log_output("[xllama] expert-io: " + r.error_msg + "\n");
+            }
+        }
+        write_local_receipt("diskbw-result.csv", crlf_line_ends(csv), kDoneMarker);
+        return;
+    }
     // 4 GiB incompressible file in LocalState — above the RAM budget, so a
     // buffered pass cannot be served entirely from cache. Deleted afterwards.
     const std::string path = resolve_local_path("diskbw-test.bin");

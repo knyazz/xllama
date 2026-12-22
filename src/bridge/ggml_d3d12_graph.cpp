@@ -246,7 +246,8 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                         cl->ResourceBarrier(1, &uav);
                     prev = true;
                     prev_add = false;
-                    cl->SetPipelineState(g.pipelines.pso_quant[op.quant - 1].Get());
+                    cl->SetPipelineState(op.packed_q8 ? g.pipelines.pso_quant_pack.Get()
+                                                      : g.pipelines.pso_quant[op.quant - 1].Get());
                     cl->SetComputeRoot32BitConstants(0, 8, c, 0);
                     // t0 is not read; bound to the matmul's weight so it is a valid SRV.
                     cl->SetComputeRootShaderResourceView(1, Transfer::bind_tensor(g, w));
@@ -417,10 +418,11 @@ bool submit_ops(Gpu& g, const std::vector<Op>& ops) {
                 const int pi = pso_for(w->type);
                 ID3D12PipelineState* pso = nullptr;
                 if (pi >= 0)
-                    pso = cpg == 16  ? g.pipelines.pso_c16[wide].Get()
-                          : cpg == 8 ? g.pipelines.pso_c8[wide].Get()
-                          : cpg == 4 ? g.pipelines.pso_c4[pi][wide].Get()
-                                     : g.pipelines.pso[pi][wide].Get();
+                    pso = cpg == 16      ? g.pipelines.pso_c16[wide].Get()
+                          : op.packed_q8 ? g.pipelines.pso_c8_pack[wide].Get()
+                          : cpg == 8     ? g.pipelines.pso_c8[wide].Get()
+                          : cpg == 4     ? g.pipelines.pso_c4[pi][wide].Get()
+                                         : g.pipelines.pso[pi][wide].Get();
                 if (!pso)
                     return false;
                 if (cpg == 4)
@@ -914,7 +916,11 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
         // read of this fused result uses a UAV barrier in the same submission.
         if (pending && !read_pending && !flush(Flush::Input))
             return GGML_STATUS_FAILED;
-        const D3d12QuantKey qk{d3d12_tensor_owner(x), x->data, x->nb[1], at, row};
+        const bool packed =
+            g.options.c8_reduce == 4 && gpu_quant && prefill && w->type == GGML_TYPE_Q4_0 &&
+            k % 256 == 0 &&
+            d3d12_mm_columns_per_group(w->type, ncols, g.options.prefill_columns) == 8;
+        const D3d12QuantKey qk{d3d12_tensor_owner(x), x->data, x->nb[1], at, row, packed};
         std::optional<D3d12QuantHit> q = done.find(qk, ncols);
         if (!q && gpu_quant) {
             const std::size_t qbytes =
@@ -933,6 +939,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
                 if (!ensure_xq(g, used + qbytes + fbytes))
                     return GGML_STATUS_FAILED;
                 Op qo{node, used, row, !direct};
+                qo.packed_q8 = packed;
                 qo.quant = at == GGML_TYPE_Q8_K ? 2 : 1;
                 qo.quant_reads_pending = read_pending && !ops.empty();
                 if (!direct) {
@@ -962,6 +969,7 @@ ggml_status backend_graph_compute(ggml_backend_t, ggml_cgraph* cgraph) {
             used += (bytes + 255) & ~std::size_t(255); // root UAV addresses stay aligned
         }
         ops.push_back({node, q->off, q->row, true});
+        ops.back().packed_q8 = packed;
         done.note_write(node);
     }
     if (!flush(Flush::End))

@@ -1484,6 +1484,12 @@ TEST_CASE("d3d12 quant cache: different stride, type or row misses") {
     const D3d12QuantKey k = dummy_key(&owner, &storage, 64, GGML_TYPE_Q8_0, 32);
     D3d12QuantCache cache;
     cache.insert(k, 0, 4);
+    auto packed = k;
+    packed.packed_q8 = true;
+    CHECK_FALSE(cache.find(packed, 4).has_value());
+    cache.insert(packed, 256, 8);
+    CHECK(cache.find(packed, 4)->off == 256);
+    CHECK(cache.find(k, 4)->off == 0);
     D3d12QuantKey stride_diff = k;
     stride_diff.stride = k.stride + 8;
     CHECK_FALSE(cache.find(stride_diff, 4).has_value());
@@ -1807,7 +1813,8 @@ TEST_CASE("d3d12 backend options: read from the knob files, off unless asked (#1
     CHECK(reduction(" 2\r\n").c8_reduce == 2);
     CHECK(reduction("2").prefill_columns == 1);
     CHECK(reduction("3").c8_reduce == 3);
-    CHECK(reduction("4").c8_reduce == 0);
+    CHECK(reduction("4").c8_reduce == 4);
+    CHECK(reduction("5").c8_reduce == 0);
     CHECK(reduction("2x").c8_reduce == 0);
     CHECK(all.gemma_mqa_variant == 1);
     const auto mode = [](std::string value) {

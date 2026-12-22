@@ -348,7 +348,8 @@ template <class B> struct D3d12Transfer {
         const ggml_tensor* input() const {
             return fused_norm ? fused_norm->src[0] : node->src[0];
         }
-        bool quant_reads_pending = false; // direct activation from a GPU producer in this list
+        bool quant_reads_pending = false;
+        bool packed_q8 = false; // C8-only layout on both producer and consumer
     };
 
     // The weight a dispatch reads: src[0] for MUL_MAT / GET_ROWS, the bias for ADD.

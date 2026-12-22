@@ -34,6 +34,8 @@
         #include "ggml_d3d12_mmv_q4_0_c4_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_load_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_load_t64_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_pack_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q4_0_c8_pack_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_reduce_t128_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_reduce_t64_dxil.h"
         #include "ggml_d3d12_mmv_q4_0_c8_stream_t128_dxil.h"
@@ -58,6 +60,7 @@
         #include "ggml_d3d12_mqa_decode_partial_dxil.h"
         #include "ggml_d3d12_quantize_q8_0_dxil.h"
         #include "ggml_d3d12_quantize_q8_k_dxil.h"
+        #include "ggml_d3d12_quantize_q8_pack_dxil.h"
         #include "ggml_d3d12_rms_norm_f32_dxil.h"
         #include "ggml_d3d12_rms_norm_mul_f32_dxil.h"
         #include "ggml_d3d12_rope_f32_dxil.h"
@@ -635,7 +638,6 @@ bool init_gpu(Gpu& g) {
             if (!create(0))
                 g.options.prefill_columns = 4;
         }
-        log_output("[xllama] d3d12: c8_reduce=" + std::to_string(g.options.c8_reduce) + "\n");
     }
     if (g.options.prefill_columns == 16) {
         const D3D12_SHADER_BYTECODE code[] = {
@@ -709,6 +711,27 @@ bool init_gpu(Gpu& g) {
     }
     log_output(std::string("[xllama] d3d12: gpu_quant=") + (g.options.gpu_quant ? "1" : "0") +
                "\n");
+    // Retain the normal C8 pipeline for CPU-packed and short inputs.
+    if (options.c8_reduce == 4 && g.options.gpu_quant && g.options.prefill_columns == 8) {
+        const D3D12_SHADER_BYTECODE packed[] = {
+            {kGgmlD3d12MmvQ40C8PackT64Dxil, kGgmlD3d12MmvQ40C8PackT64DxilSize},
+            {kGgmlD3d12MmvQ40C8PackT128Dxil, kGgmlD3d12MmvQ40C8PackT128DxilSize},
+            {kGgmlD3d12QuantizeQ8PackDxil, kGgmlD3d12QuantizeQ8PackDxilSize}};
+        for (int i = 0; i < 3; ++i) {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+            pd.pRootSignature = g.pipelines.root.Get();
+            pd.CS = packed[i];
+            auto& target = i == 2 ? g.pipelines.pso_quant_pack : g.pipelines.pso_c8_pack[i];
+            hr = g.device->CreateComputePipelineState(&pd, IID_PPV_ARGS(&target));
+            if (FAILED(hr))
+                break;
+        }
+        if (SUCCEEDED(hr))
+            g.options.c8_reduce = 4;
+        else
+            log_output("[xllama] d3d12: packed Q8 unavailable\n");
+    }
+    log_output("[xllama] d3d12: c8_reduce=" + std::to_string(g.options.c8_reduce) + "\n");
     g.options.segment = options.segment;
     if (g.options.segment && options.rms_norm) {
         const auto create = [&](D3D12_SHADER_BYTECODE code, ComPtr<ID3D12PipelineState>& pipeline) {

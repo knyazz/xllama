@@ -1918,6 +1918,10 @@ For eight-column tiles, `d3d12-c8-reduce.txt` selects a kernel variant.
 Mode `1` uses two barriers and reduces eight partials per lane before the final writers
 finish the same addition tree. Mode `2` also streams activation columns.
 Mode `3` streams columns with the original shared-memory reduction.
+Mode `4` packs GPU Q8 inputs for Q4_0 C8 prefill only. Each 272-byte chunk
+holds eight half scales followed by sixteen aligned 16-byte lane vectors.
+The scratch cache distinguishes both layouts. The standard pipeline remains
+available for decode, short batches, CPU quantization and pipeline fallback.
 Absent or invalid values and pipeline creation failures retain the original
 eight-column kernel. The `c8_reduce` log reports the effective mode.
 

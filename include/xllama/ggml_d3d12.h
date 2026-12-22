@@ -157,7 +157,7 @@ struct D3d12BackendOptions {
     bool bias_add = false;        // d3d12-bias-add.txt = 1
     bool gpu_quant = false;       // d3d12-gpu-quant.txt = 1 (ADR 0017)
     bool dispatch_timing = false; // d3d12-dispatch-timing.txt = 1 (#421)
-    int c8_reduce = 0;            // 1: striped reduction, 2: both, 3: stream Q8 only
+    int c8_reduce = 0;            // 1: striped reduction, 2: both, 3: stream Q8, 4: aligned Q8
     int prefill_columns = 1;      // d3d12-prefill-columns.txt = 4, 8 or 16
     // d3d12-segment.txt = 1 (#753): the GPU-resident layer segment. Its
     // kernels arrive one PR at a time; each one takes effect only with this on.

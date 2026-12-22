@@ -106,6 +106,15 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         for (uint c = 0; c < NUM_COLS; ++c) {
             const uint col = min(col0 + c, ncols - 1u);
             const uint xb = col * x_stride + (blk * 8u + b) * 34u;
+#ifdef PACK_X
+            const uint chunk = col * x_stride + blk * 272u;
+            dx[c] = f16tof32(xld16(chunk + b * 2u));
+            const uint4 v = X.Load4(chunk + 16u + itid * 16u);
+            xl0[c] = v.x;
+            xl1[c] = v.y;
+            xh0[c] = v.z;
+            xh1[c] = v.w;
+#else
             dx[c] = f16tof32(xld16(xb));
 #ifdef C8
             uint2 low = activation8(xb + 2u + 8u * h);
@@ -119,6 +128,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
             xl1[c] = xld32(xb + 6u + 8u * h);
             xh0[c] = xld32(xb + 18u + 8u * h);
             xh1[c] = xld32(xb + 22u + 8u * h);
+#endif
 #endif
         }
 

@@ -105,7 +105,7 @@ struct Gpu : d3d12c::CommandContext {
         // #778 opt-in four-column prefill: Q4_0 / Q4_K / Q6_K only, indexed
         // like pso. Not created unless tiled prefill is requested.
         ComPtr<ID3D12PipelineState> pso_c4[kPsoRequiredCount][2];
-        ComPtr<ID3D12PipelineState> pso_c8[2], pso_c16[2];
+        ComPtr<ID3D12PipelineState> pso_c8_pack[2], pso_quant_pack, pso_c8[2], pso_c16[2];
         ComPtr<ID3D12PipelineState> pso_get_rows; // Q6_K
         ComPtr<ID3D12PipelineState> pso_add_bias; // F32 bias ADD
         ComPtr<ID3D12PipelineState> pso_rms_norm;

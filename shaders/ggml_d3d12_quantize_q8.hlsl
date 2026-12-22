@@ -281,6 +281,19 @@ void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     uint qa[8], qb[8];
     quant_block_q8_0(col, pair * 64u, d_a, qa);
     quant_block_q8_0(col, pair * 64u + 32u, d_b, qb);
+#ifdef PACK_X
+    // Four independent pairs share a 16-byte scale header. Interleave
+    // each half block's low and high inputs for one Load4 per C8 lane.
+    const uint chunk = col * q_stride + (pair >> 2u) * 272u;
+    const uint lane = pair & 3u;
+    Q.Store(chunk + lane * 4u, d_a | (d_b << 16));
+    const uint p = chunk + 16u + lane * 64u;
+    [unroll] for (uint h = 0u; h < 2u; ++h) {
+        const uint j = h * 2u;
+        Q.Store4(p + h * 16u, uint4(qa[j], qa[j+1], qa[j+4], qa[j+5]));
+        Q.Store4(p + 32u + h * 16u, uint4(qb[j], qb[j+1], qb[j+4], qb[j+5]));
+    }
+#else
     // Bytes: [d_a lo, d_a hi, qa[0..31], d_b lo, d_b hi, qb[0..31]] = 68 B.
     // Block a's quants start at byte 2, so every word straddles two qa words.
     uint w[17];
@@ -293,6 +306,7 @@ void CSMain(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {
     const uint base = col * q_stride + pair * 68u;
     [unroll] for (uint k = 0u; k < 17u; ++k)
         Q.Store(base + k * 4u, w[k]);
+#endif
 }
 
 #else

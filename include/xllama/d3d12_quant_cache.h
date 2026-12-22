@@ -31,9 +31,11 @@ struct D3d12QuantKey {
     ggml_type type = GGML_TYPE_F32;
     std::uint32_t row = 0;
 
+    bool packed_q8 = false;
+
     bool operator==(const D3d12QuantKey& o) const {
         return owner == o.owner && data == o.data && stride == o.stride && type == o.type &&
-               row == o.row;
+               row == o.row && packed_q8 == o.packed_q8;
     }
 };
 
