@@ -35,6 +35,7 @@ runs:
       run: |
         git submodule update --init --depth 1 llama.cpp
         bash scripts/apply-llama-patches.sh
+        bash scripts/apply-moe-patches.sh
         python scripts/check-uwp-sources.py
 
     - name: Restore NuGet packages

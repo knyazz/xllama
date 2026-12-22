@@ -246,7 +246,10 @@ class MoeExpertCache {
         default:
             throw std::invalid_argument("invalid routed tensor role");
         }
-        if (t.type != GGML_TYPE_F32 && t.type != GGML_TYPE_Q4_K && t.type != GGML_TYPE_Q6_K)
+        if (t.type != GGML_TYPE_F32 && t.type != GGML_TYPE_Q4_K && t.type != GGML_TYPE_Q6_K &&
+            t.type != GGML_TYPE_IQ1_S && t.type != GGML_TYPE_IQ2_XXS &&
+            t.type != GGML_TYPE_IQ2_XS && t.type != GGML_TYPE_IQ2_S && t.type != GGML_TYPE_NVFP4 &&
+            t.type != GGML_TYPE_Q2_0)
             throw std::invalid_argument("unsupported expert quantization");
         const auto block = static_cast<uint64_t>(ggml_blck_size(t.type));
         if (!t.rows || !t.columns || t.columns % block != 0)

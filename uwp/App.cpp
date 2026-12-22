@@ -23,6 +23,7 @@
 #include "api-server.h"
 #ifdef XLLAMA_USE_LLAMA
 #include "llama.h"
+#include "xllama/moe_expert_stream.h"
 #endif
 #include "xllama/benchmark_identity.h"
 #include "xllama/app_settings.h"
@@ -504,6 +505,120 @@ static std::wstring flag_path_if_present(const wchar_t* name) {
 }
 
         #ifdef XLLAMA_USE_LLAMA
+            #ifdef XLLAMA_USE_LLAMA
+static void run_inkling_test(std::string& body, int task) {
+    using namespace std::chrono;
+    auto record = [&](const std::string& key, uint64_t value) {
+        body += key + "=" + std::to_string(value) + "\r\n";
+    };
+    record("limit_mib", ::xllama::app_memory_limit_mb());
+    if (::xllama::app_memory_limit_mb() < 5000 || (task != 1 && task != 2))
+        return;
+    const auto model_path =
+        std::filesystem::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models" /
+        L"inkling2-mini-iq1s" / L"Inkling-2-Mini-UD-IQ1_S.gguf";
+    if (std::filesystem::file_size(model_path) != 7764293056ull)
+        return;
+    const auto path = model_path.u8string();
+    auto begin = steady_clock::now();
+    auto elapsed = [&]() {
+        return duration_cast<microseconds>(steady_clock::now() - begin).count();
+    };
+    auto stream = ::xllama::MoeExpertStream::open(path, {1232, 2000ULL << 20});
+    const auto& plan = stream->plan();
+    record("reserved_bytes", plan.cache_bytes);
+    record("routed_bytes", plan.routed_bytes);
+    if (plan.routed_tensors != 48 || plan.routed_bytes != 6529351680ull ||
+        plan.arch != "inkling2_loop")
+        return;
+    llama_backend_init();
+    struct Shutdown {
+        ~Shutdown() {
+            llama_backend_free();
+        }
+    } shutdown;
+    auto mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    mp.use_extra_bufts = false;
+    mp.load_mode = LLAMA_LOAD_MODE_NONE;
+    mp.tensor_buft_overrides = stream->tensor_overrides();
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+        llama_model_load_from_file(path.c_str(), mp), llama_model_free);
+    if (!model)
+        return;
+    stream->check_bound();
+    record("load_us", elapsed());
+    record("after_load_mib", ::xllama::working_set_mb());
+    auto cp = llama_context_default_params();
+    cp.n_ctx = 2048;
+    cp.n_batch = 512;
+    cp.n_ubatch = 64;
+    cp.n_threads = 5;
+    cp.n_threads_batch = 5;
+    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
+        llama_init_from_model(model.get(), cp), llama_free);
+    if (!ctx)
+        return;
+    auto vocab = llama_model_get_vocab(model.get());
+    const std::string prompt =
+        std::string("<|message_system|><|content_text|>Thinking effort level: "
+                    "0<|end_message|><|message_user|><|content_text|>") +
+        (task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
+                   : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
+                     u8"диапазоном. Приведи три проверки assert. Верни только код.") +
+        "<|end_message|><|message_model|><|content_text|>";
+    std::vector<llama_token> ids(512);
+    int n = llama_tokenize(vocab, prompt.data(), static_cast<int>(prompt.size()), ids.data(),
+                           static_cast<int>(ids.size()), true, true);
+    if (n <= 0)
+        return;
+    record("input_tokens", n);
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+        llama_sampler_init_greedy(), llama_sampler_free);
+    if (!sampler)
+        return;
+    std::string text;
+    begin = steady_clock::now();
+    int steps = 0;
+    for (int step = 0; step < (task == 1 ? 16 : 128); ++step) {
+        if (llama_decode(ctx.get(), llama_batch_get_one(ids.data(), n))) {
+            body += "decode_error=" + stream->error() + "\r\n";
+            return;
+        }
+        const auto& c = stream->counters();
+        if (!step) {
+            record("prefill_us", elapsed());
+            record("prefill_read", c.logical_read_bytes);
+            begin = steady_clock::now();
+        } else
+            ++steps;
+        if (step == 16) {
+            record("read16", c.logical_read_bytes);
+            record("time16", elapsed());
+        }
+        auto tok = llama_sampler_sample(sampler.get(), ctx.get(), -1);
+        if (llama_vocab_is_eog(vocab, tok))
+            break;
+        char buf[2048];
+        int z = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, true);
+        if (z < 0)
+            return;
+        text.append(buf, z);
+        if (text.find("<|end_message|>") != std::string::npos)
+            break;
+        ids[0] = tok;
+        n = 1;
+    }
+    record("decode_us", elapsed());
+    record("decode_steps", steps);
+    record("peak_mib", ::xllama::peak_working_set_mb());
+    record("requests", stream->counters().requests);
+    record("hits", stream->counters().hits);
+    record("read_bytes", stream->counters().logical_read_bytes);
+    body += "answer=" + text + "\r\n";
+}
+            #endif
+
 // Private headless import. Accept only the pinned file assembled from exact-size
 // parts. The separate staging folder and exclusive creation protect existing files.
 static void inspect_inkling(std::string& body) {
@@ -779,6 +894,16 @@ static void run_storage_probe() {
     };
     try {
         #ifdef XLLAMA_USE_LLAMA
+        if (const int task = ::xllama::read_local_int("inkling-test.txt", 0);
+            task == 1 || task == 2) {
+            try {
+                run_inkling_test(body, task);
+            } catch (const std::exception& e) {
+                body += "error=" + std::string(e.what()) + "\r\n";
+            }
+            ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
+            return;
+        }
         if (::xllama::read_local_int("inkling-import.txt", 0) == 1) {
             inspect_inkling(body);
             ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");

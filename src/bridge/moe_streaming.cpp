@@ -14,6 +14,7 @@ using R = MoeRole;
 // Verified against llama.cpp d812350 src/models/*.cpp: the per-expert tensors
 // each architecture creates and feeds to build_moe_ffn / MUL_MAT_ID.
 const MoeArch kArchs[] = {
+    {"inkling2_loop", {R::gate_up_exps, R::down_exps}, false, false},
     {"lfm2moe", {R::gate_exps, R::up_exps, R::down_exps}, false, false},
     {"bailingmoe2", {R::gate_exps, R::up_exps, R::down_exps}, true, false},
     {"ernie4_5-moe", {R::gate_exps, R::up_exps, R::down_exps}, true, false},

@@ -18,16 +18,74 @@
 #include <vector>
 
 #ifdef _WIN32
-    #error "MoE expert streaming has no Windows reader yet; the console stage is #481"
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <filesystem>
+    #include <windows.h>
+#else
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
 #endif
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace xllama {
 
 namespace {
 
+#ifdef _WIN32
+// One synchronous reader per model. The coordinating thread owns all reads.
+class WindowsReader final : public MoeExpertReader {
+  public:
+    explicit WindowsReader(const std::string& path) {
+        const auto wpath = std::filesystem::u8path(path);
+        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+        if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &attrs))
+            throw std::runtime_error("cannot stat expert file: " + std::to_string(GetLastError()));
+        bytes_ = (static_cast<uint64_t>(attrs.nFileSizeHigh) << 32) | attrs.nFileSizeLow;
+        CREATEFILE2_EXTENDED_PARAMETERS options{};
+        options.dwSize = sizeof(options);
+        options.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+        options.dwFileFlags = FILE_FLAG_RANDOM_ACCESS;
+        h_ = CreateFile2(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, &options);
+        if (h_ == INVALID_HANDLE_VALUE)
+            throw std::runtime_error("cannot open expert file: " + std::to_string(GetLastError()));
+    }
+
+    ~WindowsReader() override {
+        CloseHandle(h_);
+    }
+    WindowsReader(const WindowsReader&) = delete;
+    WindowsReader& operator=(const WindowsReader&) = delete;
+    uint64_t bytes() const noexcept {
+        return bytes_;
+    }
+    size_t read(uint64_t offset, unsigned char* dst, size_t bytes) override {
+        if (offset > bytes_ || bytes > bytes_ - offset)
+            throw std::out_of_range("expert read beyond end of file");
+        size_t done = 0;
+        while (done < bytes) {
+            const uint64_t start = offset + done;
+            OVERLAPPED ov{};
+            ov.Offset = static_cast<DWORD>(start);
+            ov.OffsetHigh = static_cast<DWORD>(start >> 32);
+            const auto n = static_cast<DWORD>((std::min)(bytes - done, size_t{8} << 20));
+            DWORD got = 0;
+            if (!ReadFile(h_, dst + done, n, &got, &ov))
+                throw std::runtime_error("expert read failed: " + std::to_string(GetLastError()));
+            if (!got)
+                break;
+            done += got;
+        }
+        return done;
+    }
+
+  private:
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+    uint64_t bytes_ = 0;
+};
+using FileReader = WindowsReader;
+#else
 // Holds one open file for the stream's lifetime (MoeExpertReader contract).
 class PosixReader final : public MoeExpertReader {
   public:
@@ -78,6 +136,9 @@ class PosixReader final : public MoeExpertReader {
     uint64_t bytes_ = 0;
 };
 
+using FileReader = PosixReader;
+#endif
+
 const char* role_base(MoeRole role) {
     switch (role) {
     case MoeRole::gate_exps:
@@ -113,7 +174,7 @@ struct Routed {
 } // namespace
 
 struct MoeExpertStream::Impl {
-    PosixReader reader;
+    FileReader reader;
     MoeExpertStreamPlan plan;
     std::vector<Routed> routed;
     std::unordered_map<std::string, size_t> by_name;
@@ -224,10 +285,13 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
         const ggml_tensor* t = ggml_get_tensor(meta.get(), name.c_str());
         if (!t)
             throw std::runtime_error("tensor " + name + " missing from the GGUF metadata");
-        if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_Q4_K && t->type != GGML_TYPE_Q6_K)
+        if (t->type != GGML_TYPE_F32 && t->type != GGML_TYPE_Q4_K && t->type != GGML_TYPE_Q6_K &&
+            t->type != GGML_TYPE_IQ1_S && t->type != GGML_TYPE_IQ2_XXS &&
+            t->type != GGML_TYPE_IQ2_XS && t->type != GGML_TYPE_IQ2_S &&
+            t->type != GGML_TYPE_NVFP4 && t->type != GGML_TYPE_Q2_0)
             throw std::runtime_error("expert tensor " + name + " has type " +
                                      ggml_type_name(t->type) +
-                                     "; streaming supports F32, Q4_K and Q6_K");
+                                     "; expert format not enabled for this build");
         if (t->ne[3] != 1 || t->ne[2] < 1 || !ggml_is_contiguous(t) ||
             static_cast<uint64_t>(t->nb[2]) * static_cast<uint64_t>(t->ne[2]) != ggml_nbytes(t))
             throw std::runtime_error("expert tensor " + name + " is not packed expert-major");
