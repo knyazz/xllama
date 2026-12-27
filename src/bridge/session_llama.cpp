@@ -61,6 +61,17 @@ namespace xllama {
 static_assert(kGgufNThreadsMax == GGML_MAX_N_THREADS,
               "session_spec.h kGgufNThreadsMax must track the llama.cpp pin");
 
+// Private Series S experiment. Use the same physical batch and thread count
+// for admission and the live context. Leave decode and logical batches alone.
+static void tune_gemma_prefill(llama_context_params& cp) {
+    const int threads = read_local_int("gemma-prompt-threads.txt", 0);
+    const int rows = read_local_int("gemma-prompt-rows.txt", 0);
+    if (threads >= 3 && threads <= 7)
+        cp.n_threads_batch = threads;
+    if ((rows == 256 || rows == 384) && cp.n_ubatch >= static_cast<unsigned>(rows))
+        cp.n_ubatch = rows;
+}
+
 // The one place a GGUF context's parameters are decided: the session's own
 // context (ensure_ctx) and the memory dry run (estimate_session_memory) both
 // build them here, so the admission measures the context that will be made.
@@ -263,6 +274,15 @@ class LlamaSession final : public Session {
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
             if (model_is_gemma4_e2b_q40(m_model_path))
                 cparams.swa_full = false;
+            if (m_gpu_layers > 0 && m_gqa_prefill == 4 && !for_embedding && !m_rerank && !m_kv_q8 &&
+                !m_resident_flash_kv && model_is_gemma4_e2b_q40(m_model_path)) {
+                tune_gemma_prefill(cparams);
+                char tuning[128];
+                std::snprintf(tuning, sizeof(tuning),
+                              "[xllama] gemma prompt: rows=%u threads=%d decode=%d\n",
+                              cparams.n_ubatch, cparams.n_threads_batch, cparams.n_threads);
+                log_output(tuning);
+            }
             if (!for_embedding && !m_rerank && !m_kv_q8 && !m_resident_flash_kv) {
                 cparams.xllama_gqa_prefill = static_cast<uint8_t>(m_gqa_prefill);
                 cparams.xllama_gqa_decode = static_cast<uint8_t>(m_gqa_decode);
@@ -309,7 +329,7 @@ class LlamaSession final : public Session {
                 if (m_ctx)
                     m_kv_q8 = false;
             }
-            m_cpu_pools.attach(m_gpu_layers, m_ctx.get(), m_n_threads, m_n_threads);
+            m_cpu_pools.attach(m_gpu_layers, m_ctx.get(), m_n_threads, cparams.n_threads_batch);
             log_gguf_ws("after context");
             if (!m_ctx) {
                 if (err)
@@ -1747,6 +1767,9 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
     if (model_is_gemma4_e2b_q40(plan.path))
         plan.chat_cparams.swa_full = false;
+    if (plan.gpu_layers > 0 && sp.gqa_prefill == 4 && !sp.rerank && !sp.kv_q8 &&
+        !sp.resident_flash_kv && model_is_gemma4_e2b_q40(plan.path))
+        tune_gemma_prefill(plan.chat_cparams);
     if (!sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv) {
         plan.chat_cparams.xllama_gqa_prefill = static_cast<uint8_t>(sp.gqa_prefill);
         plan.chat_cparams.xllama_gqa_decode = static_cast<uint8_t>(sp.gqa_decode);
