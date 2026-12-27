@@ -154,6 +154,13 @@ class LlamaSession final : public Session {
     };
     std::vector<llama_token> m_prefix_tokens;
     std::vector<PrefixCheckpoint> m_checkpoints;
+    bool streamed_prefix() const {
+    #ifdef XLLAMA_MOE_STREAMING
+        return m_stream != nullptr;
+    #else
+        return false;
+    #endif
+    }
     bool m_needs_prefix_snapshot = false;
 
     std::string m_model_path;     // the .gguf the session loaded, for the memory dry run
@@ -709,7 +716,7 @@ class LlamaSession final : public Session {
         const size_t capture_at = ((full_prompt || shift_rebuilt) && m_needs_prefix_snapshot)
                                       ? prefix_snapshot_capture_n(seq_n)
                                       : seq_n;
-        const std::vector<size_t> capture_points =
+        std::vector<size_t> capture_points =
             ((full_prompt || shift_rebuilt) && m_needs_prefix_snapshot)
                 ? (shift_rebuilt
                        ? shift_rebuild_capture_points(kv_keep, static_cast<size_t>(rebuild_keep),
@@ -717,6 +724,16 @@ class LlamaSession final : public Session {
                        : prefix_checkpoint_positions(kv_keep, seq_n, kPrefixSnapshotTailSlack,
                                                      ubatch))
                 : std::vector<size_t>{};
+        // Preserve the original microbatch boundaries and always recompute logits.
+        // Partial state includes sliding-window cells, so keep just one bounded head.
+        if (streamed_prefix()) {
+            capture_points.clear();
+            if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
+                const size_t head = (std::min)(size_t{512}, ((seq_n - 1) / 64) * 64);
+                if (head > kv_keep)
+                    capture_points.push_back(head);
+            }
+        }
         const bool split_snapshot = !capture_points.empty();
 
         InferenceWatchdog wd(gp.progress(), gp.abort_flag);
@@ -795,7 +812,7 @@ class LlamaSession final : public Session {
             // opt-out/non-hybrid drop.
             const bool keep_slacked_head =
                 (full_prompt || shift_rebuilt) && m_needs_prefix_snapshot && capture_at < seq_n;
-            if (!keep_slacked_head)
+            if (!keep_slacked_head && !streamed_prefix())
                 capture_prefix_snapshot(/*head=*/true);
         }
 
@@ -1274,6 +1291,12 @@ class LlamaSession final : public Session {
         c.head = head;
         try {
             const size_t size = llama_state_seq_get_size_ext(m_ctx.get(), 0, kPartialState);
+            if (streamed_prefix()) {
+                if (!head || size == 0 || size > (96ULL << 20))
+                    return;
+                // Release the previous allocation before reserving its replacement.
+                drop_prefix_snapshot();
+            }
             if (!head) {
                 size_t held = 0;
                 for (const PrefixCheckpoint& k : m_checkpoints)
@@ -1285,7 +1308,7 @@ class LlamaSession final : public Session {
             c.blob.resize(size);
             const size_t used =
                 llama_state_seq_get_data_ext(m_ctx.get(), c.blob.data(), size, 0, kPartialState);
-            if (used == 0)
+            if (used == 0 || (streamed_prefix() && used != size))
                 return;
             c.blob.resize(used);
         } catch (const std::exception&) {
@@ -1316,7 +1339,7 @@ class LlamaSession final : public Session {
         try {
             const size_t used = llama_state_seq_set_data_ext(m_ctx.get(), c.blob.data(),
                                                              c.blob.size(), 0, kPartialState);
-            if (used == 0)
+            if (used == 0 || (streamed_prefix() && used != c.blob.size()))
                 return false;
             if (!llama_memory_seq_rm(llama_get_memory(m_ctx.get()), 0, static_cast<llama_pos>(c.n),
                                      -1))
@@ -1715,7 +1738,7 @@ static bool inkling_file(const std::string& path) {
 }
 static constexpr size_t inkling_cache_mib = 2560;
 static SessionMemory inkling_memory() {
-    return {1200 + inkling_cache_mib, 400, 128, 0};
+    return {1200 + inkling_cache_mib, 400, 128 + 96, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
@@ -1741,10 +1764,10 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
-    if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
-                     sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank ||
-                     !sp.lora_path.empty() || sp.prompt_lookup || sp.resident_flash_kv ||
-                     sp.prefix_snapshots || app_memory_limit_mb() < 5000)) {
+    if (streamed &&
+        (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
+         sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() ||
+         sp.prompt_lookup || sp.resident_flash_kv || app_memory_limit_mb() < 5000)) {
         if (err)
             *err = "Inkling requires Game mode and the fixed CPU chat profile";
         return nullptr;

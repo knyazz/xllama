@@ -1087,8 +1087,10 @@ SessionParams CatalogueSessionParams(const std::string& model) {
     SessionParams sp =
         resolve_session_params(model, c, resolve_model_path(model), bridge::gguf_gpu_layers_knob(),
                                bridge::gguf_n_threads_knob());
-    if (c.gguf && model == "inkling2-mini-iq1s")
+    if (c.gguf && model == "inkling2-mini-iq1s") {
+        sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
         return sp;
+    }
     sp.prefix_snapshots = prefix_snapshots_enabled(bridge::hybrid_prefix_snapshots_knob());
     sp.resident_flash_kv = c.gguf && bridge::gguf_resident_flash_kv_enabled();
     if (c.gguf && model == "gemma4-e2b-q40")
