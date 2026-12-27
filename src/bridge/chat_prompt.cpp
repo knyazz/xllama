@@ -219,6 +219,19 @@ ChatFormat chat_format_for(const std::string& model_id) {
 
 ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
     ChatFormat f;
+    if (model_id == "dory2-q4km" || model_id == "Dory2.0-4B-Q4_K_M.gguf") {
+        f.kind = ChatFormatKind::ChatML;
+        f.turn_open = "<|im_start|>";
+        f.turn_close = "<|im_end|>\n";
+        f.role_sep = "\n";
+        f.user_tag = "user";
+        f.assistant_tag = "assistant";
+        f.system_tag = "system";
+        f.gen_suffix = "<think></think>";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|im_end|>", "<|im_start|>", "<|endoftext|>"};
+        return f;
+    }
     if (model_id == "inkling2-mini-iq1s" || model_id == "Inkling-2-Mini-UD-IQ1_S.gguf") {
         f.kind = ChatFormatKind::ChatML;
         f.turn_open = "";

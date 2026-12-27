@@ -63,6 +63,16 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
     if (!c.base.empty())
         sp.model_path = c.base;
     sp.n_gpu_layers = resolve_gguf_gpu_layers(c.gpu_layers, gpu_layers_knob);
+    if (sp.model_path == "dory2-q4km") {
+        sp.n_threads = 5;
+        sp.n_ctx = 2048;
+        sp.n_batch = 512;
+        sp.n_ubatch = 64;
+        sp.n_gpu_layers = 77;
+        sp.kv_q8 = false;
+        sp.prefix_snapshots = false;
+        sp.prompt_lookup = false;
+    }
     if (sp.model_path == "inkling2-mini-iq1s") {
         sp.n_threads = 5;
         sp.n_ctx = 2048;

@@ -1,3 +1,5 @@
+#include <array>
+#include <cstring>
 // Copyright (c) 2024 Gianluca Mazza
 // SPDX-License-Identifier: MIT
 // xllama::Session, llama.cpp backend (Linux + UWP llamacpp/unified):
@@ -1703,6 +1705,32 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     }
     plan.mparams = llama_model_default_params();
     plan.gpu_layers = apply_gguf_gpu_layers(sp.n_gpu_layers, plan.mparams, plan.path);
+    if (sp.model_path == "dory2-q4km") {
+        if (std::filesystem::path(plan.path).filename() != "Dory2.0-4B-Q4_K_M.gguf" ||
+            plan.gpu_layers != 77 || sp.n_ctx != 2048 || sp.n_batch != 512 || sp.n_ubatch != 64 ||
+            sp.n_threads != 5 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() ||
+            sp.prompt_lookup) {
+            if (err)
+                *err = "Dory requires its 2K GPU profile";
+            return std::nullopt;
+        }
+        // The plan is copied into the session, including the override pointer.
+        static const auto overrides = [] {
+            std::array<llama_model_kv_override, 3> kv{};
+
+            std::memcpy(kv[0].key, "dory2.num_loops", sizeof("dory2.num_loops"));
+            kv[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+            kv[0].val_i64 = 2;
+            std::memcpy(kv[1].key, "dory2.recurrent_kv_cache_mode",
+                        sizeof("dory2.recurrent_kv_cache_mode"));
+            kv[1].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+            std::memcpy(kv[1].val_str, "per_loop", sizeof("per_loop"));
+            return kv;
+        }();
+        plan.mparams.use_extra_bufts = false;
+        plan.mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+        plan.mparams.kv_overrides = overrides.data();
+    }
     plan.n_threads = sp.n_threads > 0 ? sp.n_threads : detect_threads_llama();
     // #570: the model's trained context bounds n_ctx; memory is the
     // admission's decision (admit_memory, below in create_llama).
