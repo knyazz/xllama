@@ -24,6 +24,7 @@
 #ifdef XLLAMA_USE_LLAMA
 #include "llama.h"
 #include "xllama/moe_expert_stream.h"
+#include "../src/bridge/llama_gpu.h"
 #endif
 #include "xllama/benchmark_identity.h"
 #include "xllama/app_settings.h"
@@ -796,7 +797,16 @@ static void run_dory_test(std::string& body, int task) {
         }
     } shutdown;
     auto mp = llama_model_default_params();
-    mp.n_gpu_layers = 0;
+    const int requested = ::xllama::read_local_int("dory-gpu.txt", 0);
+    if (requested < 0 || requested > 77)
+        return;
+    ::xllama::install_llama_log();
+    record("requested", requested);
+    if (requested && !::xllama::ggml_d3d12_register())
+        return;
+    const int applied = ::xllama::apply_gguf_gpu_layers(requested, mp, path);
+    if (applied != requested)
+        return;
     mp.use_extra_bufts = false;
     mp.load_mode = LLAMA_LOAD_MODE_NONE;
     mp.kv_overrides = kv;
@@ -811,6 +821,7 @@ static void run_dory_test(std::string& body, int task) {
     cp.n_ctx = 2048;
     cp.n_batch = 512;
     cp.n_ubatch = 64;
+    ::xllama::apply_gguf_gpu_context(applied, cp, 1);
     record("ubatch", cp.n_ubatch);
     cp.n_threads = 5;
     cp.n_threads_batch = 5;
@@ -818,6 +829,17 @@ static void run_dory_test(std::string& body, int task) {
         llama_init_from_model(model.get(), cp), llama_free);
     if (!ctx)
         return;
+    record("gpu_bytes", ::xllama::gguf_d3d12_weight_bytes(ctx.get()));
+    auto phase = [&](std::string prefix) {
+        ::xllama::D3d12PhaseStats stats{};
+        if (!applied || !::xllama::ggml_d3d12_take_stats(&stats))
+            return;
+        record(prefix + "_dispatch", stats.dispatches);
+        record(prefix + "_submit", stats.submissions);
+        record(prefix + "_wait_us", static_cast<uint64_t>(stats.exec_wait_ms * 1000));
+        record(prefix + "_wall_us", static_cast<uint64_t>(stats.wall_ms * 1000));
+    };
+    phase("setup");
     auto vocab = llama_model_get_vocab(model.get());
     const std::string prompt =
         std::string("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n") +
@@ -843,6 +865,7 @@ static void run_dory_test(std::string& body, int task) {
             return;
         if (!step) {
             record("prefill_us", elapsed());
+            phase("pre");
             begin = steady_clock::now();
         } else
             ++steps;
@@ -860,6 +883,7 @@ static void run_dory_test(std::string& body, int task) {
         n = 1;
     }
     record("decode_us", elapsed());
+    phase("gen");
     record("decode_steps", steps);
     record("peak_mib", ::xllama::peak_working_set_mb());
     body += "answer=" + text + "\r\n";
