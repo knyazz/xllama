@@ -512,7 +512,7 @@ static void run_inkling_test(std::string& body, int task) {
         body += key + "=" + std::to_string(value) + "\r\n";
     };
     record("limit_mib", ::xllama::app_memory_limit_mb());
-    if (::xllama::app_memory_limit_mb() < 5000 || (task != 1 && task != 2))
+    if (::xllama::app_memory_limit_mb() < 5000 || (task < 1 || task > 8))
         return;
     const auto model_path =
         std::filesystem::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models" /
@@ -552,7 +552,8 @@ static void run_inkling_test(std::string& body, int task) {
     auto cp = llama_context_default_params();
     cp.n_ctx = 2048;
     cp.n_batch = 512;
-    cp.n_ubatch = 64;
+    cp.n_ubatch = task <= 2 ? 64 : 64u << ((task - 3) % 3);
+    record("ubatch", cp.n_ubatch);
     cp.n_threads = 5;
     cp.n_threads_batch = 5;
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
@@ -561,12 +562,42 @@ static void run_inkling_test(std::string& body, int task) {
         return;
     auto vocab = llama_model_get_vocab(model.get());
     const std::string prompt =
-        std::string("<|message_system|><|content_text|>Thinking effort level: "
-                    "0<|end_message|><|message_user|><|content_text|>") +
-        (task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
-                   : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
-                     u8"диапазоном. Приведи три проверки assert. Верни только код.") +
-        "<|end_message|><|message_model|><|content_text|>";
+        task >= 3
+            ? std::string("<|message_system|><|content_text|>Thinking effort level: 0\nYou are a "
+                          "helpful AI assistant.<|end_message|><|message_user|><|content_text|>") +
+                  (task <= 5
+                       ? u8"Прочитай budget.py и создай только test_budget.py на unittest. Проверь "
+                         u8"контракт admit, в том числе пограничные значения и ошибочные "
+                         u8"аргументы. Не копируй формулу в тесты.  Верни только код файла в одном "
+                         u8"блоке Python, максимум 25 строк. Без комментариев, объяснений и "
+                         u8"docstring. Проверки я запущу сам.\nbudget.py\ndef admit(context, used, "
+                         u8"reply):\n    \"\"\"All arguments are integers. Reject nonpositive "
+                         u8"context or reply,\n    negative usage or overflow. Exact fits are "
+                         u8"allowed.\"\"\"\n    return context > 0 and used >= 0 and reply > 0 and "
+                         u8"used + reply <= context"
+                       : u8"Реализуй fastest в report.py. Вход — одноразовый итератор строк "
+                         u8"csv.DictReader из performance.csv. Для каждого tokens выбери "
+                         u8"минимальный prefill среди строк с columns=8 и runs>=2. При равенстве "
+                         u8"оставь первую строку. Ключ и первые три поля результата — int, секунды "
+                         u8"— float без округления. Группы без подходящих строк пропускай. Только "
+                         u8"стандартная библиотека.  Верни только код файла в одном блоке Python, "
+                         u8"максимум 25 строк. Без комментариев, объяснений и docstring. Проверки "
+                         u8"я запущу сам.\nreport.py\ndef fastest(rows):\n    \"\"\"Return "
+                         u8"{tokens: (build, reduction, mqa, seconds)} for eligible rows.\"\"\"\n  "
+                         u8"  raise "
+                         u8"NotImplementedError\n\nperformance.csv\nbuild,tokens,columns,reduction,"
+                         u8"mqa,runs,prefill,graph,gpu,attention,decode,peak_mib,prefill_time_"
+                         u8"saved_percent\n4040,9251,8,0,1,2,44.7655,30.558,29.8457,4.8087,18.0,"
+                         u8"3699,0.0\n4040,9251,16,0,1,2,54.7334,40.4884,39.7755,4.8255,17.9516,"
+                         u8"3700,-22.27") +
+                  "<|end_message|><|message_model|><|content_text|>"
+            : std::string("<|message_system|><|content_text|>Thinking effort level: "
+                          "0<|end_message|><|message_user|><|content_text|>") +
+                  (task == 1
+                       ? u8"Сколько будет 19 + 8? Верни только число."
+                       : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
+                         u8"диапазоном. Приведи три проверки assert. Верни только код.") +
+                  "<|end_message|><|message_model|><|content_text|>";
     std::vector<llama_token> ids(512);
     int n = llama_tokenize(vocab, prompt.data(), static_cast<int>(prompt.size()), ids.data(),
                            static_cast<int>(ids.size()), true, true);
@@ -580,14 +611,30 @@ static void run_inkling_test(std::string& body, int task) {
     std::string text;
     begin = steady_clock::now();
     int steps = 0;
-    for (int step = 0; step < (task == 1 ? 16 : 128); ++step) {
-        if (llama_decode(ctx.get(), llama_batch_get_one(ids.data(), n))) {
-            body += "decode_error=" + stream->error() + "\r\n";
-            return;
+    for (int step = 0; step < (task >= 3 ? 16 : task == 1 ? 16 : 128); ++step) {
+        for (int pos = 0; pos < n;) {
+            const int count = (std::min)(n - pos, static_cast<int>(cp.n_ubatch));
+            const auto before = stream->counters();
+            const auto t = elapsed();
+            if (llama_decode(ctx.get(), llama_batch_get_one(ids.data() + pos, count))) {
+                body += "decode_error=" + stream->error() + "\r\n";
+                return;
+            }
+            if (!step) {
+                const auto after = stream->counters();
+                const auto prefix = "batch_" + std::to_string(pos) + "_";
+                record(prefix + "us", elapsed() - t);
+                record(prefix + "read_us", (after.read_ns - before.read_ns) / 1000);
+                record(prefix + "bytes", after.logical_read_bytes - before.logical_read_bytes);
+                record(prefix + "hits", after.hits - before.hits);
+                record(prefix + "requests", after.requests - before.requests);
+            }
+            pos += count;
         }
         const auto& c = stream->counters();
         if (!step) {
             record("prefill_us", elapsed());
+            record("prefill_read_us", c.read_ns / 1000);
             record("prefill_read", c.logical_read_bytes);
             begin = steady_clock::now();
         } else
@@ -614,6 +661,7 @@ static void run_inkling_test(std::string& body, int task) {
     record("peak_mib", ::xllama::peak_working_set_mb());
     record("requests", stream->counters().requests);
     record("hits", stream->counters().hits);
+    record("total_read_us", stream->counters().read_ns / 1000);
     record("read_bytes", stream->counters().logical_read_bytes);
     body += "answer=" + text + "\r\n";
 }
@@ -895,7 +943,7 @@ static void run_storage_probe() {
     try {
         #ifdef XLLAMA_USE_LLAMA
         if (const int task = ::xllama::read_local_int("inkling-test.txt", 0);
-            task == 1 || task == 2) {
+            task >= 1 && task <= 8) {
             try {
                 run_inkling_test(body, task);
             } catch (const std::exception& e) {

@@ -406,6 +406,7 @@ const MoeCacheCounters& MoeExpertStream::counters() const noexcept {
         sum.requests += c.requests;
         sum.hits += c.hits;
         sum.requested_bytes += c.requested_bytes;
+        sum.read_ns += c.read_ns;
         sum.hit_bytes += c.hit_bytes;
         sum.logical_read_bytes += c.logical_read_bytes;
         sum.evictions += c.evictions;

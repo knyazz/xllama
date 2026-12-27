@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -35,7 +36,7 @@ struct MoeExpertTensor {
 
 struct MoeCacheCounters {
     uint64_t requests = 0, hits = 0, requested_bytes = 0, hit_bytes = 0;
-    uint64_t logical_read_bytes = 0, evictions = 0;
+    uint64_t read_ns = 0, logical_read_bytes = 0, evictions = 0;
 };
 
 // Threading contract: single coordinator thread. Pin and owner counts are plain
@@ -216,8 +217,12 @@ class MoeExpertCache {
         reading_ = true;
         size_t returned;
         try {
+            const auto start = std::chrono::steady_clock::now();
             returned =
                 reader_.read(offset, storage_->arena + victim * storage_->stride, tensor.bytes);
+            counters_.read_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - start)
+                                     .count();
         } catch (...) {
             reading_ = false;
             throw;
