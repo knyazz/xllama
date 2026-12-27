@@ -524,7 +524,9 @@ static void run_inkling_test(std::string& body, int task) {
     auto elapsed = [&]() {
         return duration_cast<microseconds>(steady_clock::now() - begin).count();
     };
-    auto stream = ::xllama::MoeExpertStream::open(path, {0, 2560ULL << 20});
+    const auto cache_mib = (task == 5 || task == 8) ? 2240ULL : 2560ULL;
+    record("cache_mib", cache_mib);
+    auto stream = ::xllama::MoeExpertStream::open(path, {0, cache_mib << 20});
     const auto& plan = stream->plan();
     record("reserved_bytes", plan.cache_bytes);
     record("routed_bytes", plan.routed_bytes);
