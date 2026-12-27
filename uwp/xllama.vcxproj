@@ -48,7 +48,7 @@
          (not #if), so each macro must be ABSENT — not 0 — when its backend is off.
          ort: ORT only. llamacpp: llama only. unified: BOTH (runtime dispatch). -->
     <XllamaOrtDefine Condition="'$(XllamaBackend)' != 'llamacpp'">XLLAMA_USE_ORT=1;</XllamaOrtDefine>
-    <XllamaLlamaDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_USE_LLAMA=1;</XllamaLlamaDefine>
+    <XllamaLlamaDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_USE_LLAMA=1;XLLAMA_MOE_STREAMING=1;</XllamaLlamaDefine>
     <!-- Lane B in-process training rides on the llama.cpp backend (ggml-opt). -->
     <XllamaDeviceTrainDefine Condition="'$(XllamaBackend)' == 'llamacpp' or '$(XllamaBackend)' == 'unified'">XLLAMA_DEVICE_TRAIN=1;</XllamaDeviceTrainDefine>
     <!-- Store SKU: strip research surfaces (LAN API, USB models, headless flags).

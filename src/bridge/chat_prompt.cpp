@@ -219,6 +219,18 @@ ChatFormat chat_format_for(const std::string& model_id) {
 
 ChatFormat chat_format_for(const std::string& model_id, bool thinking) {
     ChatFormat f;
+    if (model_id == "inkling2-mini-iq1s" || model_id == "Inkling-2-Mini-UD-IQ1_S.gguf") {
+        f.kind = ChatFormatKind::ChatML;
+        f.turn_open = "";
+        f.turn_close = "<|end_message|>";
+        f.role_sep = "";
+        f.user_tag = "<|message_user|><|content_text|>";
+        f.assistant_tag = "<|message_model|><|content_text|>";
+        f.system_tag = "<|message_system|><|content_text|>Thinking effort level: 0";
+        f.system_style = SystemStyle::DedicatedTurn;
+        f.stop_sequences = {"<|end_message|>", "<|message_user|>", "<|message_model|>"};
+        return f;
+    }
     // Gemma / Llama-3 / Phi-3 / Granite before the ChatML default. Substrings do
     // not collide with smollm2 / lfm2 / qwen ids. Granite file names often carry
     // a runtime tag ("-ollama", "-llamacpp"), so "llama"/"phi" yield to it. BOS is added by the
@@ -432,6 +444,8 @@ std::string ChatFormat::render_system_prefix(const std::string& system) const {
     }
     if (thinking_markup == ThinkingMarkup::GemmaChannel && strip_thinking_content)
         return bos + turn_open + system_tag + role_sep + "<|think|>\n" + system + turn_close;
+    if (system_tag == "<|message_system|><|content_text|>Thinking effort level: 0")
+        return system_tag + (system.empty() ? "" : "\n" + system) + turn_close;
     if (system_style == SystemStyle::DedicatedTurn)
         return bos + turn_open + system_tag + role_sep + system + turn_close;
     return bos;

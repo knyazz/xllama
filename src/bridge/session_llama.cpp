@@ -37,6 +37,9 @@
 
     #include "ggml-cpu.h"
     #include "llama.h"
+    #ifdef XLLAMA_MOE_STREAMING
+        #include "xllama/moe_expert_stream.h"
+    #endif
     #include "llama_transfer.h"
 
     #include "decode_loop.h" // shared prefill + generation loops; needs llama.h
@@ -101,6 +104,10 @@ class LlamaSession final : public Session {
     static constexpr llama_state_seq_flags kPartialState = LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY;
 
   public:
+    #ifdef XLLAMA_MOE_STREAMING
+    // Overrides point into the stream until the model and context are freed.
+    std::unique_ptr<MoeExpertStream> m_stream;
+    #endif
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
     float m_lora_scale = 1.0f;
@@ -1690,11 +1697,21 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     return plan;
 }
 
+// Conservative charges for the one verified GGUF and fixed context only.
+static bool inkling_file(const std::string& path) {
+    return std::filesystem::path(path).filename() == "Inkling-2-Mini-UD-IQ1_S.gguf";
+}
+static constexpr size_t inkling_cache_mib = 2560;
+static SessionMemory inkling_memory() {
+    return {1200 + inkling_cache_mib, 400, 128, 0};
+}
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
     if (!plan)
         return std::nullopt;
     install_llama_log();
+    if (inkling_file(plan->path))
+        return inkling_memory();
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -1711,6 +1728,15 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int gpu_layers = plan->gpu_layers;
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
+    const bool streamed = inkling_file(abs_path);
+    if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
+                     sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank ||
+                     !sp.lora_path.empty() || sp.prompt_lookup || sp.resident_flash_kv ||
+                     sp.prefix_snapshots || app_memory_limit_mb() < 5000)) {
+        if (err)
+            *err = "Inkling requires Game mode and the fixed CPU chat profile";
+        return nullptr;
+    }
 
     install_llama_log();
     // Admission before any weight is read: the dry run sizes weights, context
@@ -1718,7 +1744,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // context this session will create, against the app's memory limit and
     // the GPU budget.
     {
-        auto need = estimate_session_memory(abs_path, mparams, chat_cparams);
+        auto need = streamed ? std::optional<SessionMemory>(inkling_memory())
+                             : estimate_session_memory(abs_path, mparams, chat_cparams);
         if (resident_requested) {
             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
                                                    app_memory_limit_mb(), gpu_mem_info(), 0);
@@ -1758,6 +1785,33 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             return nullptr;
         }
     }
+    #ifdef XLLAMA_MOE_STREAMING
+    std::unique_ptr<MoeExpertStream> stream;
+    if (streamed) {
+        try {
+            if (std::filesystem::file_size(abs_path) != 7764293056ull)
+                throw std::runtime_error("Inkling file size mismatch");
+            stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20});
+            const auto& p = stream->plan();
+            if (p.arch != "inkling2_loop" || p.routed_tensors != 48 ||
+                p.routed_bytes != 6529351680ull)
+                throw std::runtime_error("Inkling expert layout mismatch");
+            mparams.use_extra_bufts = false;
+            mparams.load_mode = LLAMA_LOAD_MODE_NONE;
+            mparams.tensor_buft_overrides = stream->tensor_overrides();
+        } catch (const std::exception& e) {
+            if (err)
+                *err = e.what();
+            return nullptr;
+        }
+    }
+    #else
+    if (streamed) {
+        if (err)
+            *err = "Inkling requires expert streaming";
+        return nullptr;
+    }
+    #endif
     llama_model* raw_model = gguf_load_checked(abs_path.c_str(), mparams);
     log_gguf_ws("after model load");
     if (!raw_model) {
@@ -1780,10 +1834,23 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     }
 
     log_output("[xllama] Session: GGUF model loaded via llama.cpp (persistent)\n");
-    return std::make_unique<LlamaSession>(
+    auto session = std::make_unique<LlamaSession>(
         LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
         sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
         sp.rerank, resident_admitted, sp.gqa_prefill, sp.gqa_decode);
+    #ifdef XLLAMA_MOE_STREAMING
+    if (stream) {
+        try {
+            stream->check_bound();
+        } catch (const std::exception& e) {
+            if (err)
+                *err = e.what();
+            return nullptr;
+        }
+        session->m_stream = std::move(stream);
+    }
+    #endif
+    return session;
 }
 } // namespace detail
 
