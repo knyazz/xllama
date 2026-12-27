@@ -24,6 +24,7 @@ namespace xllama {
 struct MoeExpertStreamOptions {
     size_t slots = 2;        // cache slots, each as large as the largest routed expert
     size_t budget_bytes = 0; // refuse when the cache needs more; 0 admits the slots as given
+    bool ahead = false;
 };
 
 struct MoeExpertStreamPlan {

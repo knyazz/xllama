@@ -527,7 +527,9 @@ static void run_inkling_test(std::string& body, int task) {
     };
     const auto cache_mib = (task == 5 || task == 8) ? 2240ULL : 2560ULL;
     record("cache_mib", cache_mib);
-    auto stream = ::xllama::MoeExpertStream::open(path, {0, cache_mib << 20});
+    bool ahead = ::xllama::read_local_int("inkling-ahead.txt", 0) == 1;
+    record("ahead", ahead);
+    auto stream = ::xllama::MoeExpertStream::open(path, {0, cache_mib << 20, ahead});
     const auto& plan = stream->plan();
     record("reserved_bytes", plan.cache_bytes);
     record("routed_bytes", plan.routed_bytes);

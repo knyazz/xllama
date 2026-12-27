@@ -1,3 +1,4 @@
+#include "xllama/local_knob.h"
 #include <array>
 #include <cstring>
 // Copyright (c) 2024 Gianluca Mazza
@@ -1854,7 +1855,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         try {
             if (std::filesystem::file_size(abs_path) != 7764293056ull)
                 throw std::runtime_error("Inkling file size mismatch");
-            stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20});
+            stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20,
+                                                      read_local_int("inkling-ahead.txt", 0) == 1});
             const auto& p = stream->plan();
             if (p.arch != "inkling2_loop" || p.routed_tensors != 48 ||
                 p.routed_bytes != 6529351680ull)

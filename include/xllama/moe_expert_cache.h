@@ -54,7 +54,7 @@ class MoeExpertCache {
         size_t bytes;
     };
     struct Slot {
-        size_t tensor = 0, pins = 0, rank = 0;
+        size_t tensor = 0, pins = 0, older = 0, newer = 0, chain = 0, head = 0;
         uint64_t expert = 0;
         bool valid = false;
     };
@@ -156,8 +156,13 @@ class MoeExpertCache {
             storage->tensors[i] = {desc, static_cast<size_t>(bytes)};
         }
         storage->slots = std::make_unique<Slot[]>(slots);
-        for (size_t i = 0; i < slots; ++i)
-            storage->slots[i].rank = i;
+        oldest_ = slots - 1;
+        for (size_t i = 0; i < slots; ++i) {
+            auto& slot = storage->slots[i];
+            slot.older = i + 1;
+            slot.newer = i ? i - 1 : slots;
+            slot.head = slots;
+        }
         storage->stride = aligned_stride(slot_bytes);
         size_t space = arena_bytes(slots, storage->stride);
         storage->allocation.reset(new unsigned char[space]);
@@ -178,6 +183,10 @@ class MoeExpertCache {
         return counters_;
     }
 
+    bool resident(size_t t, uint64_t e) const {
+        return find(t, e) != slot_count_;
+    }
+
     Lease acquire(size_t tensor_id, uint64_t expert_id, const std::atomic_bool* stop = nullptr) {
         storage_->assert_coordinator();
         if (reading_)
@@ -193,24 +202,32 @@ class MoeExpertCache {
         count(counters_.requests, 1);
         count(counters_.requested_bytes, tensor.bytes);
 
-        size_t victim = slot_count_;
-        for (size_t i = 0; i < slot_count_; ++i) {
-            auto& slot = storage_->slots[i];
-            if (slot.valid && slot.tensor == tensor_id && slot.expert == expert_id) {
-                count(counters_.hits, 1);
-                count(counters_.hit_bytes, tensor.bytes);
-                touch(i);
-                return Lease(storage_, i);
-            }
-            if (!slot.pins && (victim == slot_count_ || precedes(slot, storage_->slots[victim])))
+        const size_t hit = find(tensor_id, expert_id);
+        if (hit != slot_count_) {
+            count(counters_.hits, 1);
+            count(counters_.hit_bytes, tensor.bytes);
+            touch(hit);
+            return Lease(storage_, hit);
+        }
+        size_t victim = oldest_;
+        for (size_t i = oldest_; i != slot_count_; i = storage_->slots[i].newer) {
+            if (!storage_->slots[i].pins) {
                 victim = i;
+                break;
+            }
+            victim = slot_count_;
         }
         if (victim == slot_count_)
             throw std::runtime_error("all expert slots are leased");
 
         auto& slot = storage_->slots[victim];
-        if (slot.valid)
+        if (slot.valid) {
+            auto* link = &bucket(slot.tensor, slot.expert);
+            while (*link != victim)
+                link = &storage_->slots[*link].chain;
+            *link = slot.chain;
             count(counters_.evictions, 1);
+        }
         slot.valid = false;
         // Extent admission above proves both operations fit in uint64_t.
         const auto offset = tensor.descriptor.offset + expert_id * tensor.bytes;
@@ -236,6 +253,9 @@ class MoeExpertCache {
         slot.tensor = tensor_id;
         slot.expert = expert_id;
         slot.valid = true;
+        auto& head = bucket(tensor_id, expert_id);
+        slot.chain = head;
+        head = victim;
         touch(victim);
         return Lease(storage_, victim);
     }
@@ -293,18 +313,32 @@ class MoeExpertCache {
         if (stop && stop->load(std::memory_order_relaxed))
             throw std::runtime_error("expert read cancelled");
     }
-    static bool precedes(const Slot& candidate, const Slot& selected) noexcept {
-        if (candidate.valid != selected.valid)
-            return !candidate.valid;
-        return candidate.rank > selected.rank;
+    // Each slot also stores one hash bucket head, independent of its payload.
+    size_t newest_ = 0, oldest_ = 0;
+    size_t& bucket(size_t t, uint64_t e) const {
+        return storage_->slots[(t * 2654435761ULL + e) % slot_count_].head;
     }
-    // Ranks stay a permutation of [0, slot_count). No timestamp wraparound.
-    void touch(size_t index) noexcept {
-        auto& slot = storage_->slots[index];
-        for (size_t i = 0; i < slot_count_; ++i)
-            if (storage_->slots[i].rank < slot.rank)
-                ++storage_->slots[i].rank;
-        slot.rank = 0;
+    size_t find(size_t t, uint64_t e) const {
+        for (auto i = bucket(t, e); i != slot_count_; i = storage_->slots[i].chain) {
+            auto& s = storage_->slots[i];
+            if (s.tensor == t && s.expert == e)
+                return i;
+        }
+        return slot_count_;
+    }
+    void touch(size_t i) noexcept {
+        if (i == newest_)
+            return;
+        auto& s = storage_->slots[i];
+        storage_->slots[s.newer].older = s.older;
+        if (s.older == slot_count_)
+            oldest_ = s.newer;
+        else
+            storage_->slots[s.older].newer = s.newer;
+        s.newer = slot_count_;
+        s.older = newest_;
+        storage_->slots[newest_].newer = i;
+        newest_ = i;
     }
 
     MoeExpertReader& reader_;
