@@ -770,7 +770,7 @@ static void run_dory_test(std::string& body, int task) {
         body += key + "=" + std::to_string(value) + "\r\n";
     };
     record("limit_mib", ::xllama::app_memory_limit_mb());
-    if (::xllama::app_memory_limit_mb() < 5000 || (task < 1 || task > 2))
+    if (::xllama::app_memory_limit_mb() < 5000 || (task < 1 || task > 3))
         return;
     const auto model_path =
         std::filesystem::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models" /
@@ -800,6 +800,10 @@ static void run_dory_test(std::string& body, int task) {
     const int requested = ::xllama::read_local_int("dory-gpu.txt", 0);
     if (requested < 0 || requested > 77)
         return;
+    const int mode = ::xllama::read_local_int("dory-mode.txt", 0);
+    if (mode < 0 || mode > 2 || (mode == 2 && !requested))
+        return;
+    record("mode", mode);
     ::xllama::install_llama_log();
     record("requested", requested);
     if (requested && !::xllama::ggml_d3d12_register())
@@ -825,15 +829,27 @@ static void run_dory_test(std::string& body, int task) {
     record("ubatch", cp.n_ubatch);
     cp.n_threads = 5;
     cp.n_threads_batch = 5;
+    ::xllama::GgufCpuThreadpools pool;
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
         llama_init_from_model(model.get(), cp), llama_free);
     if (!ctx)
         return;
+    if (mode)
+        pool.attach(applied, ctx.get(), 5, 5);
+    record("context_ready_us", elapsed());
     record("gpu_bytes", ::xllama::gguf_d3d12_weight_bytes(ctx.get()));
     auto phase = [&](std::string prefix) {
         ::xllama::D3d12PhaseStats stats{};
         if (!applied || !::xllama::ggml_d3d12_take_stats(&stats))
             return;
+        record(prefix + "_calls", stats.calls);
+        record(prefix + "_end", stats.flush_end);
+        record(prefix + "_input", stats.flush_input);
+        record(prefix + "_scratch", stats.flush_scratch);
+        record(prefix + "_record_us", static_cast<uint64_t>(stats.record_ms * 1000));
+        record(prefix + "_quant_us", static_cast<uint64_t>(stats.quant_ms * 1000));
+        if (stats.gpu_time_valid())
+            record(prefix + "_gpu_us", static_cast<uint64_t>(stats.gpu_ms * 1000));
         record(prefix + "_dispatch", stats.dispatches);
         record(prefix + "_submit", stats.submissions);
         record(prefix + "_wait_us", static_cast<uint64_t>(stats.exec_wait_ms * 1000));
@@ -841,13 +857,21 @@ static void run_dory_test(std::string& body, int task) {
     };
     phase("setup");
     auto vocab = llama_model_get_vocab(model.get());
+    std::string ledger;
+    if (task == 3) {
+        for (int i = 1; i <= 80; ++i)
+            ledger += "Record " + std::to_string(i) + " = " + std::to_string(100 + (i * 37) % 891) +
+                      ";\n";
+        ledger += "Return only the integer value of record 53.";
+    }
     const std::string prompt =
         std::string("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n") +
-        (task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
-                   : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
-                     u8"диапазоном. Приведи три проверки assert. Верни только код.") +
+        (task == 3 ? ledger
+         : task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
+                     : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
+                       u8"диапазоном. Приведи три проверки assert. Верни только код.") +
         "<|im_end|>\n<|im_start|>assistant\n<think></think>";
-    std::vector<llama_token> ids(512);
+    std::vector<llama_token> ids(1536);
     int n = llama_tokenize(vocab, prompt.data(), static_cast<int>(prompt.size()), ids.data(),
                            static_cast<int>(ids.size()), true, true);
     if (n <= 0)
@@ -860,9 +884,12 @@ static void run_dory_test(std::string& body, int task) {
     std::string text;
     begin = steady_clock::now();
     int steps = 0;
-    for (int step = 0; step < (task == 1 ? 16 : 180); ++step) {
-        if (llama_decode(ctx.get(), llama_batch_get_one(ids.data(), n)))
-            return;
+    for (int step = 0; step < (task == 2 ? 180 : 16); ++step) {
+        for (int offset = 0; offset < n; offset += 512) {
+            if (llama_decode(ctx.get(), llama_batch_get_one(ids.data() + offset,
+                                                            n - offset > 512 ? 512 : n - offset)))
+                return;
+        }
         if (!step) {
             record("prefill_us", elapsed());
             phase("pre");
@@ -879,6 +906,40 @@ static void run_dory_test(std::string& body, int task) {
         text.append(buf, z);
         if (text.find("<|end_message|>") != std::string::npos)
             break;
+        if (!step && mode == 2) {
+            const auto bytes = llama_state_seq_get_size(ctx.get(), 0);
+            record("state_bytes", bytes);
+            if (!bytes || bytes > 256ull * 1024 * 1024)
+                return;
+            std::vector<uint8_t> state(bytes);
+            if (llama_state_seq_get_data(ctx.get(), state.data(), bytes, 0) != bytes)
+                return;
+            record("save_us", elapsed());
+            ctx.reset();
+            pool.reset();
+            model.reset();
+            record("release_us", elapsed());
+            mp.n_gpu_layers = 0;
+            ggml_backend_dev_t cpu_only[] = {nullptr};
+            mp.devices = cpu_only;
+            model.reset(llama_model_load_from_file(path.c_str(), mp));
+            if (!model)
+                return;
+            vocab = llama_model_get_vocab(model.get());
+            cp.op_offload = false;
+            ctx.reset(llama_init_from_model(model.get(), cp));
+            if (!ctx)
+                return;
+            record("cpu_gpu_bytes", ::xllama::gguf_d3d12_weight_bytes(ctx.get()));
+            if (llama_state_seq_set_data(ctx.get(), state.data(), bytes, 0) != bytes)
+                return;
+            if (llama_memory_seq_pos_max(llama_get_memory(ctx.get()), 0) != n - 1)
+                return;
+        }
+        if (!step) {
+            record("handoff_us", elapsed());
+            begin = steady_clock::now();
+        }
         ids[0] = tok;
         n = 1;
     }
@@ -1184,7 +1245,7 @@ static void run_storage_probe() {
             ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
             return;
         }
-        if (const int t = ::xllama::read_local_int("dory-test.txt", 0); t == 1 || t == 2) {
+        if (const int t = ::xllama::read_local_int("dory-test.txt", 0); t >= 1 && t <= 3) {
             try {
                 run_dory_test(body, t);
             } catch (const std::exception& e) {
