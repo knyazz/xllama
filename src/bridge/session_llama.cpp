@@ -844,12 +844,24 @@ class LlamaSession final : public Session {
         // diff and the #170b snapshot fingerprint both read.
         // A preserved string counts only when it is one token (llama-server rule).
         std::unordered_set<llama_token> preserved;
-        for (const std::string& text : gp.preserved_tokens) {
+        auto keep_special = [&](const std::string& text) {
             llama_token id = 0;
             if (llama_tokenize(vocab, text.c_str(), static_cast<int32_t>(text.size()), &id, 1,
                                false, true) == 1)
                 preserved.insert(id);
+        };
+        for (const auto& text : gp.preserved_tokens)
+            keep_special(text);
+    #ifdef XLLAMA_MOE_STREAMING
+        // Inkling ends a turn with a control token that is not flagged as EOG.
+        // Render it for the shared stop filter before any text reaches the UI or SSE.
+        if (m_stream) {
+            for (const auto& text : gp.stop_sequences)
+                if (text == "<|end_message|>" || text == "<|message_user|>" ||
+                    text == "<|message_model|>")
+                    keep_special(text);
         }
+    #endif
 
         DecodeLoopParams dlp;
         dlp.ctx = ctx;
