@@ -65,7 +65,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
     sp.n_gpu_layers = resolve_gguf_gpu_layers(c.gpu_layers, gpu_layers_knob);
     if (sp.model_path == "dory2-q4km") {
         sp.n_threads = 5;
-        sp.n_ctx = 2048;
+        sp.n_ctx = (c.n_ctx == 4096 || c.n_ctx == 8192) ? c.n_ctx : 2048;
         sp.n_batch = 512;
         sp.n_ubatch = 64;
         sp.n_gpu_layers = 77;

@@ -1728,11 +1728,13 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     plan.gpu_layers = apply_gguf_gpu_layers(sp.n_gpu_layers, plan.mparams, plan.path);
     if (sp.model_path == "dory2-q4km") {
         if (std::filesystem::path(plan.path).filename() != "Dory2.0-4B-Q4_K_M.gguf" ||
-            plan.gpu_layers != 77 || sp.n_ctx != 2048 || sp.n_batch != 512 || sp.n_ubatch != 64 ||
+            plan.gpu_layers != 77 || (sp.n_ctx != 2048 && sp.n_ctx != 4096 && sp.n_ctx != 8192) ||
+            sp.n_batch != 512 ||
+            (sp.n_ubatch != 64 && sp.n_ubatch != 128 && sp.n_ubatch != 256 && sp.n_ubatch != 512) ||
             sp.n_threads != 5 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() ||
             sp.prompt_lookup) {
             if (err)
-                *err = "Dory requires its 2K GPU profile";
+                *err = "Unsupported Dory GPU profile";
             return std::nullopt;
         }
         // The plan is copied into the session, including the override pointer.
