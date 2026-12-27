@@ -1089,6 +1089,7 @@ SessionParams CatalogueSessionParams(const std::string& model) {
                                bridge::gguf_n_threads_knob());
     if (c.gguf && model == "dory2-q4km") {
         const int rows = ::xllama::read_local_int("dory-prompt-rows.txt", 64);
+        sp.prefix_snapshots = ::xllama::read_local_int("dory-snapshot.txt", 0) == 1;
         if (rows == 128 || rows == 256 || rows == 512)
             sp.n_ubatch = rows;
         return sp;

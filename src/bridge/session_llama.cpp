@@ -168,7 +168,13 @@ class LlamaSession final : public Session {
     };
     std::vector<llama_token> m_prefix_tokens;
     std::vector<PrefixCheckpoint> m_checkpoints;
-    bool streamed_prefix() const {
+    bool dory_prefix() const {
+        return m_prefix_snapshots &&
+               std::filesystem::path(m_model_path).filename() == "Dory2.0-4B-Q4_K_M.gguf";
+    }
+    bool bounded_prefix() const {
+        if (dory_prefix())
+            return true;
     #ifdef XLLAMA_MOE_STREAMING
         return m_stream != nullptr;
     #else
@@ -749,9 +755,16 @@ class LlamaSession final : public Session {
                 : std::vector<size_t>{};
         // Preserve the original microbatch boundaries and always recompute logits.
         // Partial state includes sliding-window cells, so keep just one bounded head.
-        if (streamed_prefix()) {
+        if (bounded_prefix()) {
             capture_points.clear();
-            if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
+            if (dory_prefix()) {
+                // Leave the changing suffix outside the checkpoint.
+                if (full_prompt && m_needs_prefix_snapshot && ubatch > 0 && seq_n > 16) {
+                    const size_t head = ((seq_n - 16) / ubatch) * ubatch;
+                    if (head > kv_keep)
+                        capture_points.push_back(head);
+                }
+            } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
                 const size_t head = (std::min)(size_t{512}, ((seq_n - 1) / 64) * 64);
                 if (head > kv_keep)
                     capture_points.push_back(head);
@@ -835,7 +848,7 @@ class LlamaSession final : public Session {
             // opt-out/non-hybrid drop.
             const bool keep_slacked_head =
                 (full_prompt || shift_rebuilt) && m_needs_prefix_snapshot && capture_at < seq_n;
-            if (!keep_slacked_head && !streamed_prefix())
+            if (!keep_slacked_head && !bounded_prefix())
                 capture_prefix_snapshot(/*head=*/true);
         }
 
@@ -1314,7 +1327,16 @@ class LlamaSession final : public Session {
         c.head = head;
         try {
             const size_t size = llama_state_seq_get_size_ext(m_ctx.get(), 0, kPartialState);
-            if (streamed_prefix()) {
+            if (bounded_prefix()) {
+                if (dory_prefix()) {
+                    char msg[144];
+                    snprintf(msg, sizeof(msg),
+                             "[xllama] Dory checkpoint candidate n=%zu bytes=%zu\n", n, size);
+                    log_output(msg);
+                    const auto limit = app_memory_limit_mb();
+                    if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
+                        return;
+                }
                 if (!head || size == 0 || size > (96ULL << 20))
                     return;
                 // Release the previous allocation before reserving its replacement.
@@ -1331,7 +1353,7 @@ class LlamaSession final : public Session {
             c.blob.resize(size);
             const size_t used =
                 llama_state_seq_get_data_ext(m_ctx.get(), c.blob.data(), size, 0, kPartialState);
-            if (used == 0 || (streamed_prefix() && used != size))
+            if (used == 0 || (bounded_prefix() && used != size))
                 return;
             c.blob.resize(used);
         } catch (const std::exception&) {
@@ -1362,7 +1384,7 @@ class LlamaSession final : public Session {
         try {
             const size_t used = llama_state_seq_set_data_ext(m_ctx.get(), c.blob.data(),
                                                              c.blob.size(), 0, kPartialState);
-            if (used == 0 || (streamed_prefix() && used != c.blob.size()))
+            if (used == 0 || (bounded_prefix() && used != c.blob.size()))
                 return false;
             if (!llama_memory_seq_rm(llama_get_memory(m_ctx.get()), 0, static_cast<llama_pos>(c.n),
                                      -1))
