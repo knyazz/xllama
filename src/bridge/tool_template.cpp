@@ -127,6 +127,7 @@ common_chat_tool_choice map_choice(ToolChoice choice) {
 }
 
 struct Applied {
+    bool inkling = false;
     bool ok = false;
     std::string error;
     common_chat_params params;
@@ -257,6 +258,15 @@ Applied apply_template(const void* llama_model, bool enable_thinking,
     // MiniCPM5 or SmolLM3 template renders its no-think prefill instead of
     // reasoning through max_tokens on every tool turn.
     inputs.enable_thinking = enable_thinking;
+    applied.inkling = source.find("<|content_invoke_tool_json|>") != std::string::npos &&
+                      source.find("<|message_model|>") != std::string::npos;
+    if (applied.inkling) {
+        if (choice == ToolChoice::Required || choice == ToolChoice::Named) {
+            applied.error = "Inkling supports only automatic tool selection";
+            return applied;
+        }
+        inputs.chat_template_kwargs["reasoning_effort"] = "0.0";
+    }
     inputs.tool_choice = map_choice(choice);
     for (const ToolSpec& tool : offered) {
         common_chat_tool spec;
@@ -331,7 +341,14 @@ ToolTemplateResult render_tool_prompt(const void* llama_model, bool enable_think
     out.prompt_without_tools = std::move(applied.prompt_without_tools);
     out.stop_sequences = applied.params.additional_stops;
     out.preserved_tokens = applied.params.preserved_tokens;
-    out.grammar = grammar_spec(applied.params);
+    if (applied.inkling) {
+        out.stop_sequences = {"<|end_message|>", "<|content_model_end_sampling|>"};
+        out.preserved_tokens = {"<|message_model|>", "<|content_invoke_tool_json|>",
+                                "<|content_text|>", "<|end_message|>",
+                                "<|content_model_end_sampling|>"};
+    } else {
+        out.grammar = grammar_spec(applied.params);
+    }
     return out;
 }
 
@@ -389,6 +406,43 @@ ToolParseResult parse_tool_generation(const void* llama_model, bool enable_think
         return out;
     }
     try {
+        // Inkling repeats the function name outside and inside its JSON envelope.
+        // Consume one complete frame. Never promote quoted text to a tool call.
+        if (applied.inkling) {
+            const std::string prefix = "<|message_model|>";
+            const std::string marker = "<|content_invoke_tool_json|>";
+            const std::string text = "<|content_text|>";
+            const auto body = raw_text.compare(0, prefix.size(), prefix) == 0
+                                  ? raw_text.substr(prefix.size())
+                                  : raw_text;
+            if (body.compare(0, text.size(), text) == 0) {
+                out.content = body.substr(text.size());
+                return out;
+            }
+            out.content = raw_text;
+            const auto pos = body.find(marker);
+            if (hit_cap || body.size() == raw_text.size() || pos == std::string::npos || pos == 0 ||
+                choice != ToolChoice::Auto)
+                return out;
+            for (const auto& tool : tools) {
+                if (body.substr(0, pos) != tool.name)
+                    continue;
+                const auto obj =
+                    nlohmann::json::parse(body.substr(pos + marker.size()), nullptr, false);
+                if (!obj.is_object() || obj.size() != 2 || !obj.contains("name") ||
+                    obj.at("name") != tool.name || !obj.contains("args") ||
+                    !obj.at("args").is_object())
+                    return out;
+                IncomingCall call;
+                call.name = tool.name;
+                call.arguments = obj.at("args").dump();
+                call.complete = true;
+                out.calls.push_back(std::move(call));
+                out.content.clear();
+                break;
+            }
+            return out;
+        }
         common_chat_parser_params parser_params(applied.params);
         parser_params.parser = std::move(applied.params.parser);
         const common_chat_msg message =
