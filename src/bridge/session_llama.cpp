@@ -1715,7 +1715,7 @@ static bool inkling_file(const std::string& path) {
 }
 static constexpr size_t inkling_cache_mib = 2560;
 static SessionMemory inkling_memory() {
-    return {1200 + inkling_cache_mib, 400, 224, 0};
+    return {1200 + inkling_cache_mib, 400, 128, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
@@ -1742,7 +1742,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
     if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
-                     sp.n_batch != 512 || sp.n_ubatch != 128 || sp.kv_q8 || sp.rerank ||
+                     sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank ||
                      !sp.lora_path.empty() || sp.prompt_lookup || sp.resident_flash_kv ||
                      sp.prefix_snapshots || app_memory_limit_mb() < 5000)) {
         if (err)

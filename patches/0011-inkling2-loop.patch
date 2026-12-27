@@ -1,8 +1,16 @@
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index 497e426..456bf1c 100644
+index 497e426..2572c71 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -172,10 +172,17 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+@@ -7,6 +7,7 @@
+ #include <vector>
+
+ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
++    { LLM_ARCH_DORY2,            "dory2"            },
+     { LLM_ARCH_CLIP,             "clip"             }, // dummy, only used by llama-quantize
+     { LLM_ARCH_LLAMA,            "llama"            },
+     { LLM_ARCH_LLAMA4,           "llama4"           },
+@@ -172,10 +173,27 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
      { LLM_ARCH_K2_HORIZON,       "k2-horizon"       },
      { LLM_ARCH_BEAM,             "beam"             },
      { LLM_ARCH_KOLIBRI1,         "kolibri1"         },
@@ -12,6 +20,16 @@ index 497e426..456bf1c 100644
  };
 
  static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
++    { LLM_KV_SSM_HOUSEHOLDER_COUNT,             "%s.ssm.householder_count"             },
++    { LLM_KV_RECURRENT_LAYER_COUNT,             "%s.recurrent_layer_count"             },
++    { LLM_KV_RECURRENT_KV_CACHE_MODE,           "%s.recurrent_kv_cache_mode"           },
++    { LLM_KV_OUTPUT_LAYER_COUNT,                "%s.output_layer_count"                },
++    { LLM_KV_LOOP_INPUT_MIXING,                 "%s.loop_input_mixing"                 },
++    { LLM_KV_LOOP_CONDITIONING_MAX_LOOPS,       "%s.loop_conditioning.max_loops"       },
++    { LLM_KV_LOOP_CONDITIONING_HIDDEN_SIZE,     "%s.loop_conditioning.hidden_size"     },
++    { LLM_KV_LOOP_ADAPTER_RANK,                 "%s.loop_adapter_rank"                 },
++    { LLM_KV_LAYER_PATTERN,                     "%s.layer_pattern"                     },
++    { LLM_KV_INPUT_LAYER_COUNT,                 "%s.input_layer_count"                 },
 +    { LLM_KV_LOOP_START,                        "%s.loop.start"                        },
 +    { LLM_KV_LOOP_END,                          "%s.loop.end"                          },
 +    { LLM_KV_LOOP_COUNT,                        "%s.loop.count"                        },
@@ -20,7 +38,7 @@ index 497e426..456bf1c 100644
      { LLM_KV_GENERAL_TYPE,                           "general.type"                          },
      { LLM_KV_GENERAL_ARCHITECTURE,                   "general.architecture"                  },
      { LLM_KV_GENERAL_QUANTIZATION_VERSION,           "general.quantization_version"          },
-@@ -205,6 +212,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -205,6 +223,7 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
      { LLM_KV_GENERAL_TENSOR_EXTRA_PREC_A4,           "general.tensor_extra.prec_a4"          },
 
      { LLM_KV_VOCAB_SIZE,                        "%s.vocab_size"                        },
@@ -28,7 +46,7 @@ index 497e426..456bf1c 100644
      { LLM_KV_CONTEXT_LENGTH,                    "%s.context_length"                    },
      { LLM_KV_EMBEDDING_LENGTH,                  "%s.embedding_length"                  },
      { LLM_KV_EMBEDDING_LENGTH_OUT,              "%s.embedding_length_out"              },
-@@ -325,6 +333,12 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -325,6 +344,12 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
      { LLM_KV_ATTENTION_COMPRESS_RATIOS,              "%s.attention.compress_ratios"              },
      { LLM_KV_ATTENTION_SHARED_KV_LAYERS,             "%s.attention.shared_kv_layers"             },
      { LLM_KV_ATTENTION_RECURRENT_LAYERS,             "%s.attention.recurrent_layers"             },
@@ -41,10 +59,25 @@ index 497e426..456bf1c 100644
 
      { LLM_KV_HYPER_CONNECTION_COUNT,                 "%s.hyper_connection.count"                 },
      { LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS,   "%s.hyper_connection.sinkhorn_iterations"   },
-@@ -496,10 +510,26 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+@@ -496,10 +521,41 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
  };
 
  static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
++    { LLM_TENSOR_STATE_UPDATE,                           "state_update" },
++    { LLM_TENSOR_STATE_ALPHA,                            "state_alpha" },
++    { LLM_TENSOR_LOOP_INPUT_MIX,                         "loop_input_mix" },
++    { LLM_TENSOR_LOOP_GATE,                              "blk.%d.loop_gate" },
++    { LLM_TENSOR_LOOP_GAMMA,                             "blk.%d.loop_gamma" },
++    { LLM_TENSOR_LOOP_EXIT_GATE,                         "loop_exit_gate" },
++    { LLM_TENSOR_LOOP_ENTRY_NORM,                        "loop_entry_norm" },
++    { LLM_TENSOR_LOOP_ENTRY_GAMMA,                       "loop_entry_gamma" },
++    { LLM_TENSOR_LOOP_ENTRY_BETA,                        "loop_entry_beta" },
++    { LLM_TENSOR_LOOP_COND_UP,                           "loop_cond_up" },
++    { LLM_TENSOR_LOOP_COND_DOWN,                         "loop_cond_down" },
++    { LLM_TENSOR_LOOP_BETA,                              "blk.%d.loop_beta" },
++    { LLM_TENSOR_LOOP_ADAPTER_UP,                        "blk.%d.loop_adapter_up" },
++    { LLM_TENSOR_LOOP_ADAPTER_GATE,                      "blk.%d.loop_adapter_gate" },
++    { LLM_TENSOR_LOOP_ADAPTER_DOWN,                      "blk.%d.loop_adapter_down" },
 +    { LLM_TENSOR_FFN_POST_CONV,                          "blk.%d.ffn_post_conv" },
 +    { LLM_TENSOR_FFN_RES_QUERY,                          "blk.%d.ffn_res_query" },
 +    { LLM_TENSOR_LOOP_MSG_QUERY,                         "blk.%d.loop_msg_query" },
@@ -68,7 +101,7 @@ index 497e426..456bf1c 100644
      { LLM_TENSOR_ROPE_FREQS,                             "rope_freqs" },
      { LLM_TENSOR_HRM_Z_L_INIT,                           "hrm.z_l_init" },
      { LLM_TENSOR_ATTN_NORM,                              "blk.%d.attn_norm" },
-@@ -526,6 +556,20 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+@@ -526,6 +582,20 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
      { LLM_TENSOR_ATTN_GATE,                              "blk.%d.attn_gate" },
      { LLM_TENSOR_ATTN_RESID_ALPHA,                       "blk.%d.attn_resid_alpha" },
      { LLM_TENSOR_ATTN_RESID_BETA,                        "blk.%d.attn_resid_beta" },
@@ -89,10 +122,25 @@ index 497e426..456bf1c 100644
      { LLM_TENSOR_FFN_POST_NORM,                          "blk.%d.post_ffw_norm" },
      { LLM_TENSOR_FFN_POST_NORM_1,                        "blk.%d.post_ffw_norm_1" },
      { LLM_TENSOR_FFN_POST_NORM_2,                        "blk.%d.post_ffw_norm_2" },
-@@ -835,6 +879,21 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+@@ -835,6 +905,36 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
  // example: https://github.com/ggml-org/llama.cpp/pull/17548
  //
  static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
++    {LLM_TENSOR_STATE_UPDATE,               {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_STATE_ALPHA,                {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL}},
++    {LLM_TENSOR_LOOP_INPUT_MIX,             {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_GATE,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_GAMMA,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_EXIT_GATE,             {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_ENTRY_NORM,            {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL}},
++    {LLM_TENSOR_LOOP_ENTRY_GAMMA,           {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_ENTRY_BETA,            {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_COND_UP,               {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_COND_DOWN,             {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_BETA,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_ADAPTER_UP,            {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_ADAPTER_GATE,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOP_ADAPTER_DOWN,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
 +    {LLM_TENSOR_FFN_POST_CONV,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
 +    {LLM_TENSOR_FFN_RES_QUERY,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
 +    {LLM_TENSOR_LOOP_MSG_QUERY,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
@@ -111,7 +159,7 @@ index 497e426..456bf1c 100644
      {LLM_TENSOR_TOKEN_EMBD,                 {LLM_TENSOR_LAYER_INPUT,     GGML_OP_GET_ROWS}},
      {LLM_TENSOR_POS_EMBD,                   {LLM_TENSOR_LAYER_INPUT,     GGML_OP_GET_ROWS}},
      {LLM_TENSOR_TOKEN_TYPES,                {LLM_TENSOR_LAYER_INPUT,     GGML_OP_GET_ROWS}},
-@@ -866,6 +925,7 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -866,6 +966,7 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_DENSE_3_OUT,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}}, // Dense layer output
      {LLM_TENSOR_OUTPUT_NORM,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
      {LLM_TENSOR_OUTPUT_NORM_LFM2,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
@@ -119,7 +167,7 @@ index 497e426..456bf1c 100644
      {LLM_TENSOR_DEC_OUTPUT_NORM,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
      {LLM_TENSOR_ENC_OUTPUT_NORM,            {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
      {LLM_TENSOR_ROPE_FREQS,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ROPE}},
-@@ -879,6 +939,20 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -879,6 +980,20 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_ATTN_GATE,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_ATTN_RESID_ALPHA,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_ATTN_RESID_BETA,            {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
@@ -140,16 +188,17 @@ index 497e426..456bf1c 100644
      {LLM_TENSOR_FFN_GATE,                   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_FFN_DOWN,                   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_FFN_UP,                     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
-@@ -1246,6 +1320,8 @@ bool llm_arch_is_recurrent(const llm_arch & arch) {
+@@ -1246,6 +1361,9 @@ bool llm_arch_is_recurrent(const llm_arch & arch) {
 
  bool llm_arch_is_hybrid(const llm_arch & arch) {
      switch (arch) {
++        case LLM_ARCH_DORY2:
 +        case LLM_ARCH_INKLING2:
 +        case LLM_ARCH_INKLING2_LOOP:
          case LLM_ARCH_JAMBA:
          case LLM_ARCH_FALCON_H1:
          case LLM_ARCH_PLAMO2:
-@@ -1286,6 +1362,8 @@ bool llm_arch_is_diffusion(const llm_arch & arch) {
+@@ -1286,6 +1404,8 @@ bool llm_arch_is_diffusion(const llm_arch & arch) {
 
  bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
      switch (arch) {
@@ -158,7 +207,7 @@ index 497e426..456bf1c 100644
          case LLM_ARCH_KIMI_K3:
          case LLM_ARCH_QWEN35:
          case LLM_ARCH_QWEN35MOE:
-@@ -1308,6 +1386,8 @@ bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
+@@ -1308,6 +1428,8 @@ bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
  // these models pick weights, routing or input meaning per ubatch based on token vs embd input
  bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
      switch (arch) {
@@ -167,16 +216,25 @@ index 497e426..456bf1c 100644
          case LLM_ARCH_COGVLM:
          case LLM_ARCH_DEEPSEEK4:
          case LLM_ARCH_DEEPSEEK41:
-@@ -1323,6 +1403,8 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
+@@ -1323,6 +1445,9 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
 
  bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
      switch (arch) {
++        case LLM_ARCH_DORY2:
 +        case LLM_ARCH_INKLING2:
 +        case LLM_ARCH_INKLING2_LOOP:
          case LLM_ARCH_GROK:
          case LLM_ARCH_MPT:
          case LLM_ARCH_PLAMO2:
-@@ -1372,6 +1454,7 @@ bool llama_arch_supports_save(llm_arch arch) {
+@@ -1365,6 +1490,7 @@ bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
+
+ bool llama_arch_supports_save(llm_arch arch) {
+     switch (arch) {
++        case LLM_ARCH_DORY2:
+         case LLM_ARCH_SENSENOVA_U1:
+         case LLM_ARCH_GEMMA3N:
+         case LLM_ARCH_BITNET:
+@@ -1372,6 +1498,7 @@ bool llama_arch_supports_save(llm_arch arch) {
          case LLM_ARCH_APERTUS:
          case LLM_ARCH_STEP35:
          case LLM_ARCH_CLEF: // the head tensors are not saved
@@ -185,10 +243,18 @@ index 497e426..456bf1c 100644
              return false;
          default:
 diff --git a/src/llama-arch.h b/src/llama-arch.h
-index eca6d18..cb3e2d3 100644
+index eca6d18..4651f8d 100644
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
-@@ -176,10 +176,17 @@ enum llm_arch {
+@@ -11,6 +11,7 @@
+ //
+
+ enum llm_arch {
++    LLM_ARCH_DORY2,
+     LLM_ARCH_CLIP,
+     LLM_ARCH_LLAMA,
+     LLM_ARCH_LLAMA4,
+@@ -176,10 +177,27 @@ enum llm_arch {
      LLM_ARCH_K2_HORIZON,
      LLM_ARCH_BEAM,
      LLM_ARCH_KOLIBRI1,
@@ -198,6 +264,16 @@ index eca6d18..cb3e2d3 100644
  };
 
  enum llm_kv {
++    LLM_KV_SSM_HOUSEHOLDER_COUNT,
++    LLM_KV_RECURRENT_LAYER_COUNT,
++    LLM_KV_RECURRENT_KV_CACHE_MODE,
++    LLM_KV_OUTPUT_LAYER_COUNT,
++    LLM_KV_LOOP_INPUT_MIXING,
++    LLM_KV_LOOP_CONDITIONING_MAX_LOOPS,
++    LLM_KV_LOOP_CONDITIONING_HIDDEN_SIZE,
++    LLM_KV_LOOP_ADAPTER_RANK,
++    LLM_KV_LAYER_PATTERN,
++    LLM_KV_INPUT_LAYER_COUNT,
 +    LLM_KV_LOOP_START,
 +    LLM_KV_LOOP_END,
 +    LLM_KV_LOOP_COUNT,
@@ -206,7 +282,7 @@ index eca6d18..cb3e2d3 100644
      LLM_KV_GENERAL_TYPE,
      LLM_KV_GENERAL_ARCHITECTURE,
      LLM_KV_GENERAL_QUANTIZATION_VERSION,
-@@ -209,6 +216,7 @@ enum llm_kv {
+@@ -209,6 +227,7 @@ enum llm_kv {
      LLM_KV_GENERAL_TENSOR_EXTRA_PREC_A4,
 
      LLM_KV_VOCAB_SIZE,
@@ -214,7 +290,7 @@ index eca6d18..cb3e2d3 100644
      LLM_KV_CONTEXT_LENGTH,
      LLM_KV_EMBEDDING_LENGTH,
      LLM_KV_EMBEDDING_LENGTH_OUT,
-@@ -329,6 +337,12 @@ enum llm_kv {
+@@ -329,6 +348,12 @@ enum llm_kv {
      LLM_KV_ATTENTION_COMPRESS_RATIOS,
      LLM_KV_ATTENTION_SHARED_KV_LAYERS,
      LLM_KV_ATTENTION_RECURRENT_LAYERS,
@@ -227,10 +303,25 @@ index eca6d18..cb3e2d3 100644
 
      LLM_KV_HYPER_CONNECTION_COUNT,
      LLM_KV_HYPER_CONNECTION_SINKHORN_ITERATIONS,
-@@ -499,6 +513,21 @@ enum llm_kv {
+@@ -499,6 +524,36 @@ enum llm_kv {
  };
 
  enum llm_tensor {
++    LLM_TENSOR_STATE_UPDATE,
++    LLM_TENSOR_STATE_ALPHA,
++    LLM_TENSOR_LOOP_INPUT_MIX,
++    LLM_TENSOR_LOOP_GATE,
++    LLM_TENSOR_LOOP_GAMMA,
++    LLM_TENSOR_LOOP_EXIT_GATE,
++    LLM_TENSOR_LOOP_ENTRY_NORM,
++    LLM_TENSOR_LOOP_ENTRY_GAMMA,
++    LLM_TENSOR_LOOP_ENTRY_BETA,
++    LLM_TENSOR_LOOP_COND_UP,
++    LLM_TENSOR_LOOP_COND_DOWN,
++    LLM_TENSOR_LOOP_BETA,
++    LLM_TENSOR_LOOP_ADAPTER_UP,
++    LLM_TENSOR_LOOP_ADAPTER_GATE,
++    LLM_TENSOR_LOOP_ADAPTER_DOWN,
 +    LLM_TENSOR_FFN_POST_CONV,
 +    LLM_TENSOR_FFN_RES_QUERY,
 +    LLM_TENSOR_LOOP_MSG_QUERY,
@@ -249,7 +340,7 @@ index eca6d18..cb3e2d3 100644
      LLM_TENSOR_TOKEN_EMBD,
      LLM_TENSOR_TOKEN_EMBD_NORM,
      LLM_TENSOR_TOKEN_TYPES,
-@@ -508,6 +537,7 @@ enum llm_tensor {
+@@ -508,6 +563,7 @@ enum llm_tensor {
      LLM_TENSOR_OUTPUT,
      LLM_TENSOR_OUTPUT_NORM,
      LLM_TENSOR_OUTPUT_NORM_LFM2, // fix for wrong tensor name
@@ -257,7 +348,7 @@ index eca6d18..cb3e2d3 100644
      LLM_TENSOR_ROPE_FREQS,
      LLM_TENSOR_ROPE_FACTORS_LONG,
      LLM_TENSOR_ROPE_FACTORS_SHORT,
-@@ -525,6 +555,20 @@ enum llm_tensor {
+@@ -525,6 +581,20 @@ enum llm_tensor {
      LLM_TENSOR_ATTN_GATE,
      LLM_TENSOR_ATTN_RESID_ALPHA,
      LLM_TENSOR_ATTN_RESID_BETA,
@@ -279,9 +370,18 @@ index eca6d18..cb3e2d3 100644
      LLM_TENSOR_FFN_GATE_INP_SHEXP,
      LLM_TENSOR_FFN_NORM,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 3f38682..ec00b94 100644
+index 3f38682..4716451 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
+@@ -2534,7 +2534,7 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
+     if (model.arch == LLM_ARCH_KIMI_K3 || model.arch == LLM_ARCH_GLM5_NEXT) {
+         // the n_tokens*40 budget below is exhausted at ubatch 3840
+         res = std::max<uint32_t>(n_tokens * 160, 64u * model.n_tensors());
+-    } else if (model.arch == LLM_ARCH_HRM_TEXT) {
++    } else if (model.arch == LLM_ARCH_HRM_TEXT || model.arch == LLM_ARCH_DORY2) {
+         // the 128-slot looped graph needs roughly one stack per token budget
+         res = std::max<uint32_t>(n_tokens * 80, 64u * model.n_tensors());
+     } else if (model.arch == LLM_ARCH_QWEN3NEXT ||
 @@ -2550,7 +2550,7 @@ uint32_t llama_context::graph_max_nodes(uint32_t n_tokens) const {
          model.arch == LLM_ARCH_NANBEIGE ||
          model.arch == LLM_ARCH_MINIMAX_01 ||
@@ -660,7 +760,7 @@ index 3ffe96a..0534ff5 100644
      // pooling
      //
 diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
-index b83f45b..9dd6f60 100644
+index b83f45b..a6bdf84 100644
 --- a/src/llama-hparams.cpp
 +++ b/src/llama-hparams.cpp
 @@ -211,6 +211,11 @@ uint32_t llama_hparams::n_embd_r() const {
@@ -675,8 +775,17 @@ index b83f45b..9dd6f60 100644
      if (n_shortconv_l_cache != 0) {
          // for LFM2 models
          return n_embd * (n_shortconv_l_cache - 1);
+@@ -226,7 +231,7 @@ uint32_t llama_hparams::n_embd_r() const {
+     // TODO: maybe support other convolution strides than 1
+     // NOTE: since the first column of the conv_state is shifted out each time, it's not actually needed
+     // Corresponds to Mamba's conv_states size
+-    const uint32_t n_conv = (ssm_d_conv > 0 ? ssm_d_conv - 1 : 0) * (ssm_d_inner + 2*ssm_n_group*ssm_d_state);
++    const uint32_t n_conv = (ssm_d_conv > 0 ? ssm_d_conv - 1 : 0) * (ssm_n_householder*ssm_d_inner + (ssm_n_householder + 1)*ssm_n_group*ssm_d_state);
+
+     // PLE conv history needs its own row: Meta splits cache_r_l by head, so a history packed behind the first is unaddressable
+     // it lives in cache_ple_r_l instead, mirrored like the rest of the PLE module
 diff --git a/src/llama-hparams.h b/src/llama-hparams.h
-index 2c464ad..a5a0828 100644
+index 2c464ad..b5a7167 100644
 --- a/src/llama-hparams.h
 +++ b/src/llama-hparams.h
 @@ -104,6 +104,7 @@ struct llama_hparams {
@@ -696,7 +805,15 @@ index 2c464ad..a5a0828 100644
      uint32_t expert_gating_func   = LLAMA_EXPERT_GATING_FUNC_TYPE_NONE;
      uint32_t moe_every_n_layers   = 0;
      uint32_t moe_latent_size      = 0;
-@@ -227,6 +230,16 @@ struct llama_hparams {
+@@ -206,6 +209,7 @@ struct llama_hparams {
+     uint32_t ssm_d_state = 0;
+     uint32_t ssm_dt_rank = 0;
+     uint32_t ssm_n_group = 0;
++    uint32_t ssm_n_householder = 1;
+
+     // for MiniMax-Text-01 linear attention
+     uint32_t n_embd_head_la = 0;
+@@ -227,6 +231,16 @@ struct llama_hparams {
      uint32_t n_hrm_l_cycles = 0;
      bool     hrm_prefix_lm = false;
 
@@ -770,10 +887,19 @@ index 60d2e18..124a906 100644
      void set_input_k_rot(ggml_tensor * dst) const;
      void set_input_v_rot(ggml_tensor * dst) const;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 81af890..e6b6654 100644
+index e03d399..fc55034 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -310,6 +310,10 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+@@ -236,6 +236,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+             return new llama_model_jais2(params);
+         case LLM_ARCH_NEMOTRON:
+             return new llama_model_nemotron(params);
++        case LLM_ARCH_DORY2:
++            return new llama_model_dory2(params);
+         case LLM_ARCH_NEMOTRON_H:
+             return new llama_model_nemotron_h(params);
+         case LLM_ARCH_NEMOTRON_H_MOE:
+@@ -310,6 +312,10 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
              return new llama_model_openai_moe(params);
          case LLM_ARCH_FALCON_H1:
              return new llama_model_falcon_h1(params);
@@ -784,7 +910,7 @@ index 81af890..e6b6654 100644
          case LLM_ARCH_LFM2:
              return new llama_model_lfm2(params);
          case LLM_ARCH_LFM2MOE:
-@@ -1781,6 +1785,12 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1781,6 +1787,12 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              }
              if (!layer.ffn_up_exps_s && layer.ffn_up_exps) {
                  layer.ffn_up_exps_s = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS, "scale", i), {n_expert}, TENSOR_NOT_REQUIRED);
@@ -797,7 +923,7 @@ index 81af890..e6b6654 100644
              }
 
              // recurrent / linear-attention weight scales (per-tensor, shape {1})
-@@ -1879,6 +1889,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1879,6 +1891,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                  output_in_s = create_tensor(tn(LLM_TENSOR_OUTPUT, "input_scale"), {1}, TENSOR_NOT_REQUIRED);
              }
          }
@@ -805,7 +931,7 @@ index 81af890..e6b6654 100644
      }
 
      ml.done_getting_tensors();
-@@ -3146,7 +3157,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -3157,11 +3170,14 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                      // a null filter_idx means the GGUF has no indexer tensors
                      llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
                      const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP);
@@ -813,8 +939,22 @@ index 81af890..e6b6654 100644
 +                    if (arch == LLM_ARCH_FALCON_H1 || arch == LLM_ARCH_INKLING2_LOOP || arch == LLM_ARCH_INKLING2) {
                          filter_attn = [&](uint32_t) { return true; };
                          filter_recr = [&](uint32_t) { return true; };
-                     } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) {
-@@ -3527,6 +3538,8 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+-                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE) {
++                    } else if (arch == LLM_ARCH_NEMOTRON_H || arch == LLM_ARCH_NEMOTRON_H_MOE || arch == LLM_ARCH_DORY2) {
+                         filter_attn = [&](uint32_t il) {
++                            if (arch == LLM_ARCH_DORY2 && static_cast<const llama_model_dory2 &>(*this).cache_layer[il] != il) {
++                                return false;
++                            }
+                             return !hparams.is_recr(il) && hparams.n_ff(il) == 0;
+                         };
+                         filter_recr = [&](uint32_t il) {
+@@ -3533,11 +3549,14 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+         case LLM_ARCH_RWKV7:
+         case LLM_ARCH_ARWKV7:
+         case LLM_ARCH_WAVTOKENIZER_DEC:
++        case LLM_ARCH_DORY2:
+         case LLM_ARCH_NEMOTRON_H:
+         case LLM_ARCH_NEMOTRON_H_MOE:
          case LLM_ARCH_KIMI_LINEAR:
          case LLM_ARCH_KIMI_K3:
          case LLM_ARCH_GLM5_NEXT:
@@ -886,6 +1026,351 @@ index 65b5697..613df8c 100644
              } else if (
                  tokenizer_pre == "granite-embed-multi-97m") {
                  pre_type = LLAMA_VOCAB_PRE_TYPE_GRANITE_EMB_MULTI;
+diff --git a/src/models/dory2.cpp b/src/models/dory2.cpp
+new file mode 100644
+index 0000000..95e90f0
+--- /dev/null
++++ b/src/models/dory2.cpp
+@@ -0,0 +1,339 @@
++#include "models.h"
++#include "llama-memory-recurrent.h"
++
++#include <limits>
++#include <stdexcept>
++
++void llama_model_dory2::load_arch_hparams(llama_model_loader & ml) {
++    ml.get_key(LLM_KV_INPUT_LAYER_COUNT, n_input);
++    ml.get_key(LLM_KV_RECURRENT_LAYER_COUNT, n_recurrent);
++    ml.get_key(LLM_KV_OUTPUT_LAYER_COUNT, n_output);
++    ml.get_key(LLM_KV_NUM_LOOPS, n_loops);
++    ml.get_key(LLM_KV_LAYER_PATTERN, pattern);
++    ml.get_key(LLM_KV_LOOP_CONDITIONING_HIDDEN_SIZE, n_cond);
++    ml.get_key(LLM_KV_LOOP_CONDITIONING_MAX_LOOPS, max_loops);
++    ml.get_key(LLM_KV_LOOP_ADAPTER_RANK, adapter_rank);
++    ml.get_key(LLM_KV_LOOP_INPUT_MIXING, input_mixing);
++    ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
++    ml.get_key(LLM_KV_SSM_CONV_KERNEL, hparams.ssm_d_conv);
++    ml.get_key(LLM_KV_SSM_INNER_SIZE, hparams.ssm_d_inner);
++    ml.get_key(LLM_KV_SSM_STATE_SIZE, hparams.ssm_d_state);
++    ml.get_key(LLM_KV_SSM_TIME_STEP_RANK, hparams.ssm_dt_rank);
++    ml.get_key(LLM_KV_SSM_GROUP_COUNT, hparams.ssm_n_group);
++    ml.get_key(LLM_KV_SSM_HOUSEHOLDER_COUNT, hparams.ssm_n_householder);
++    std::string cache_mode;
++    ml.get_key(LLM_KV_RECURRENT_KV_CACHE_MODE, cache_mode);
++    if (cache_mode != "per_loop" && cache_mode != "last_loop") {
++        throw std::runtime_error("Dory 2.0 recurrent_kv_cache_mode must be per_loop or last_loop");
++    }
++
++    const uint64_t n_physical = uint64_t(n_input) + n_recurrent + n_output;
++    const uint64_t n_virtual = uint64_t(n_input) + uint64_t(n_recurrent)*n_loops + n_output;
++    if (!n_recurrent || !n_loops || !max_loops || n_virtual > LLAMA_MAX_LAYERS ||
++            n_physical != hparams.n_layer_all || pattern.size() != n_physical ||
++            pattern.find_first_not_of("M*-") != std::string::npos ||
++            !n_cond || n_cond % 2 || n_cond > hparams.n_embd || adapter_rank > hparams.n_embd) {
++        throw std::runtime_error("invalid Dory 2.0 recurrence metadata");
++    }
++    const uint32_t nh = hparams.n_head(0);
++    const uint32_t nk = hparams.n_head_kv(0);
++    const uint32_t nf = hparams.n_ff(0);
++    const uint32_t hv = hparams.ssm_dt_rank;
++    const uint32_t hk = hparams.ssm_n_group;
++    const uint32_t sk = hparams.ssm_d_state;
++    const uint32_t inner = hparams.ssm_d_inner;
++    const uint32_t m = hparams.ssm_n_householder;
++    if (!nh || !nk || nh % nk || !nf || !hparams.n_embd_head_k() ||
++            hparams.n_embd_head_k() != hparams.n_embd_head_v() || !hv || !hk || hv % hk ||
++            !inner || inner % hv || inner/hv > sk || !sk || !m || m > 16 || hparams.ssm_d_conv < 2 ||
++            !(hparams.f_norm_rms_eps > 0 && std::isfinite(hparams.f_norm_rms_eps))) {
++        throw std::runtime_error("invalid Dory 2.0 attention dimensions");
++    }
++    const uint64_t conv_dim = uint64_t(m)*inner + uint64_t(m + 1)*hk*sk;
++    if (conv_dim > std::numeric_limits<uint32_t>::max() / (hparams.ssm_d_conv - 1) ||
++            uint64_t(sk)*inner > std::numeric_limits<uint32_t>::max()) {
++        throw std::runtime_error("Dory 2.0 recurrent state dimensions overflow");
++    }
++
++    for (uint32_t i = 0; i < n_input; ++i) {
++        physical.push_back(i);
++    }
++    for (uint32_t k = 0; k < n_loops; ++k) {
++        for (uint32_t i = 0; i < n_recurrent; ++i) {
++            physical.push_back(n_input + i);
++        }
++    }
++    for (uint32_t i = 0; i < n_output; ++i) {
++        physical.push_back(n_input + n_recurrent + i);
++    }
++    hparams.n_layer_all = n_virtual;
++    for (uint32_t il = 0; il < n_virtual; ++il) {
++        const uint32_t p = physical[il];
++        const char kind = pattern[p];
++        const bool recurrent_attn = kind == '*' && p >= n_input && p < n_input + n_recurrent;
++        // Only attention KV is shared across loops; GDP and convolution states remain per-loop.
++        cache_layer.push_back(recurrent_attn && cache_mode == "last_loop" ? p : il);
++        hparams.n_head_arr[il] = nh;
++        hparams.n_head_kv_arr[il] = kind == '*' ? nk : 0;
++        hparams.n_ff_arr[il] = kind == '-' ? nf : 0;
++        hparams.is_recr_impl[il] = kind == 'M';
++    }
++    type = LLM_TYPE_4B;
++}
++
++void llama_model_dory2::load_arch_tensors(llama_model_loader &) {
++    LLAMA_LOAD_LOCALS;
++    tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
++    output_norm = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
++    output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), {n_embd, n_vocab}, TENSOR_NOT_REQUIRED);
++    if (!output) {
++        output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
++    }
++
++    const auto load_linear = [&](linear & l, llm_tensor role, int64_t in, int64_t out, int p = -1) {
++        l.weight = create_tensor(tn(role, "weight", p), {in, out}, 0);
++        l.bias = create_tensor(tn(role, "bias", p), {out}, 0);
++    };
++    load_linear(cond_up, LLM_TENSOR_LOOP_COND_UP, 2*n_cond, n_cond);
++    load_linear(cond_down, LLM_TENSOR_LOOP_COND_DOWN, n_cond, n_cond);
++    load_linear(entry_gamma, LLM_TENSOR_LOOP_ENTRY_GAMMA, n_cond, n_embd);
++    load_linear(entry_beta, LLM_TENSOR_LOOP_ENTRY_BETA, n_cond, n_embd);
++    load_linear(exit_gate, LLM_TENSOR_LOOP_EXIT_GATE, n_cond, n_embd);
++    if (input_mixing) {
++        load_linear(input_mix, LLM_TENSOR_LOOP_INPUT_MIX, n_cond, n_embd);
++    }
++    load_linear(state_update, LLM_TENSOR_STATE_UPDATE, n_embd, n_embd);
++    entry_norm = create_tensor(tn(LLM_TENSOR_LOOP_ENTRY_NORM, "weight"), {n_embd}, 0);
++    state_alpha = create_tensor(tn(LLM_TENSOR_STATE_ALPHA, "weight"), {n_embd}, 0);
++
++    const int64_t hv = hparams.ssm_dt_rank;
++    const int64_t key_dim = int64_t(hparams.ssm_n_group)*hparams.ssm_d_state;
++    const int64_t value_dim = hparams.ssm_d_inner;
++    const int64_t m = hparams.ssm_n_householder;
++    const int64_t conv_dim = m*value_dim + (m + 1)*key_dim;
++    cond.resize(n_layer);
++    std::vector<int> first(pattern.size(), -1);
++    for (int il = 0; il < n_layer; ++il) {
++        const int p = physical[il];
++        if (first[p] >= 0) {
++            layers[il] = layers[first[p]];
++            cond[il] = cond[first[p]];
++            continue;
++        }
++        first[p] = il;
++        auto & l = layers[il];
++        auto & c = cond[il];
++        l.attn_norm = create_tensor(tn(LLM_TENSOR_ATTN_NORM, "weight", p), {n_embd}, 0);
++        if (p >= (int) n_input) {
++            load_linear(c.gamma, LLM_TENSOR_LOOP_GAMMA, n_cond, n_embd, p);
++            load_linear(c.beta, LLM_TENSOR_LOOP_BETA, n_cond, n_embd, p);
++            load_linear(c.gate, LLM_TENSOR_LOOP_GATE, n_cond, n_embd, p);
++            if (adapter_rank) {
++                load_linear(c.adapter_gate, LLM_TENSOR_LOOP_ADAPTER_GATE, n_cond, adapter_rank, p);
++                c.adapter_up = create_tensor(tn(LLM_TENSOR_LOOP_ADAPTER_UP, "weight", p), {adapter_rank, n_embd}, 0);
++                c.adapter_down = create_tensor(tn(LLM_TENSOR_LOOP_ADAPTER_DOWN, "weight", p), {n_embd, adapter_rank}, 0);
++            }
++        }
++        if (pattern[p] == '-') {
++            l.ffn_up = create_tensor(tn(LLM_TENSOR_FFN_UP, "weight", p), {n_embd, hparams.n_ff(il)}, 0);
++            l.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", p), {hparams.n_ff(il), n_embd}, 0);
++        } else if (pattern[p] == '*') {
++            create_tensor_qkv(l, p, n_embd, n_head*n_embd_head_k, hparams.n_embd_k_gqa(il), hparams.n_embd_v_gqa(il), 0);
++            l.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", p), {n_head*n_embd_head_k, n_embd}, 0);
++        } else {
++            l.wq = create_tensor(tn(LLM_TENSOR_ATTN_Q, "weight", p), {n_embd, key_dim}, 0);
++            l.wk = create_tensor(tn(LLM_TENSOR_ATTN_K, "weight", p), {n_embd, m*key_dim}, 0);
++            l.wv = create_tensor(tn(LLM_TENSOR_ATTN_V, "weight", p), {n_embd, m*value_dim}, 0);
++            l.wqkv_gate = create_tensor(tn(LLM_TENSOR_ATTN_GATE, "weight", p), {n_embd, value_dim}, 0);
++            l.ssm_alpha = create_tensor(tn(LLM_TENSOR_SSM_ALPHA, "weight", p), {n_embd, hv}, 0);
++            l.ssm_beta = create_tensor(tn(LLM_TENSOR_SSM_BETA, "weight", p), {n_embd, m*hv}, 0);
++            l.ssm_a = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN, p), {hv}, 0);
++            l.ssm_dt = create_tensor(tn(LLM_TENSOR_SSM_DT, "bias", p), {hv}, 0);
++            l.ssm_conv1d = create_tensor(tn(LLM_TENSOR_SSM_CONV1D, "weight", p), {hparams.ssm_d_conv, conv_dim}, 0);
++            l.ssm_norm = create_tensor(tn(LLM_TENSOR_SSM_NORM, "weight", p), {value_dim}, 0);
++            l.ssm_out = create_tensor(tn(LLM_TENSOR_SSM_OUT, "weight", p), {value_dim, n_embd}, 0);
++        }
++    }
++}
++
++std::unique_ptr<llm_graph_context> llama_model_dory2::build_arch_graph(const llm_graph_params & params) const {
++    return std::make_unique<graph>(*this, params);
++}
++
++ggml_tensor * llama_model_dory2::graph::build_linear(const linear & layer, ggml_tensor * cur) {
++    return ggml_add(ctx0, build_lora_mm(layer.weight, cur), layer.bias);
++}
++
++ggml_tensor * llama_model_dory2::graph::build_condition(float progress, float budget) {
++    const int half = model.n_cond / 2;
++    auto * freq = ggml_exp(ctx0, ggml_scale(ctx0, ggml_arange(ctx0, 0, half, 1), -logf(100.0f)/half));
++    const auto embed = [&](float value) {
++        auto * args = ggml_scale(ctx0, freq, 100.0f*value);
++        return ggml_concat(ctx0, ggml_cos(ctx0, args), ggml_sin(ctx0, args), 0);
++    };
++    auto * cur = ggml_concat(ctx0, embed(progress), embed(budget), 0);
++    cur = build_linear(model.cond_up, cur);
++    return build_linear(model.cond_down, ggml_silu(ctx0, cur));
++}
++
++llama_model_dory2::graph::graph(const llama_model_dory2 & model, const llm_graph_params & params) :
++    llm_build_delta_net_base(params), model(model) {
++    auto * cur = build_inp_embd(model.tok_embd);
++    auto * out_ids = build_inp_out_ids();
++    auto * inp = build_inp_mem_hybrid();
++    const float budget = float(std::min(model.n_loops, model.max_loops))/model.max_loops;
++    std::vector<ggml_tensor *> conditions;
++    for (uint32_t k = 0; k < model.n_loops; ++k) {
++        conditions.push_back(build_condition(float(k + 1)/model.n_loops, budget));
++    }
++    auto * alpha = ggml_softplus(ctx0, model.state_alpha);
++    int il = 0;
++    for (uint32_t i = 0; i < model.n_input; ++i) {
++        cur = build_layer(inp, cur, nullptr, il++);
++    }
++    auto * input_h = cur;
++    auto * state = cur;
++    for (uint32_t k = 0; k < model.n_loops; ++k) {
++        auto * c = conditions[k];
++        auto * loop_input = ggml_add(ctx0, state, input_h);
++        cur = loop_input;
++        if (k > 0) {
++            auto * scale = ggml_scale_bias(ctx0, build_linear(model.entry_gamma, c), 1.0f, 1.0f);
++            cur = build_norm(cur, model.entry_norm, nullptr, LLM_NORM_RMS, il);
++            cur = ggml_add(ctx0, ggml_mul(ctx0, cur, scale), build_linear(model.entry_beta, c));
++            if (model.input_mixing) {
++                cur = ggml_add(ctx0, cur, ggml_mul(ctx0, input_h, build_linear(model.input_mix, c)));
++            }
++        }
++        for (uint32_t i = 0; i < model.n_recurrent; ++i) {
++            cur = build_layer(inp, cur, c, il++);
++        }
++        auto * beta = ggml_mul(ctx0, ggml_sigmoid(ctx0, build_linear(model.state_update, loop_input)), alpha);
++        auto * new_state = ggml_add(ctx0, state, ggml_mul(ctx0, beta, ggml_sub(ctx0, cur, state)));
++        auto * gate = ggml_scale_bias(ctx0, build_linear(model.exit_gate, c), 1.0f, k == 0 ? 1.0f : 0.0f);
++        state = ggml_add(ctx0, state, ggml_mul(ctx0, ggml_sub(ctx0, new_state, state), gate));
++    }
++    cur = state;
++    for (uint32_t i = 0; i < model.n_output; ++i) {
++        cur = build_layer(inp, cur, conditions.back(), il++);
++    }
++    if (out_ids) {
++        cur = ggml_get_rows(ctx0, cur, out_ids);
++    }
++    cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
++    res->t_embd = cur;
++    cb(cur, "result_norm", -1);
++    res->t_logits = build_lora_mm(model.output, cur);
++    cb(res->t_logits, "result_output", -1);
++}
++
++ggml_tensor * llama_model_dory2::graph::build_layer(llm_graph_input_mem_hybrid * inp, ggml_tensor * cur, ggml_tensor * condition, int il) {
++    const auto & l = model.layers[il];
++    const auto & c = model.cond[il];
++    auto * residual = cur;
++    cur = build_norm(cur, l.attn_norm, nullptr, LLM_NORM_RMS, il);
++    ggml_tensor * gate = nullptr;
++    if (condition) {
++        auto * scale = ggml_scale_bias(ctx0, build_linear(c.gamma, condition), 1.0f, 1.0f);
++        cur = ggml_add(ctx0, ggml_mul(ctx0, cur, scale), build_linear(c.beta, condition));
++        gate = ggml_scale_bias(ctx0, build_linear(c.gate, condition), 1.0f, 1.0f);
++        if (c.adapter_down) {
++            auto * adapter = build_lora_mm(c.adapter_down, cur);
++            adapter = ggml_mul(ctx0, adapter, build_linear(c.adapter_gate, condition));
++            cur = ggml_add(ctx0, cur, build_lora_mm(c.adapter_up, adapter));
++        }
++    }
++    switch (model.pattern[model.physical[il]]) {
++        case '-':
++            cur = build_lora_mm(l.ffn_down, ggml_sqr(ctx0, ggml_relu(ctx0, build_lora_mm(l.ffn_up, cur))));
++            break;
++        case '*': {
++            auto [q, k, v] = build_qkv(l, cur, hparams.n_embd_head_k(), hparams.n_head(il), hparams.n_head_kv(il), il);
++            cur = build_attn(inp->get_attn(), l.wo, nullptr, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(hparams.n_embd_head_k()), model.cache_layer[il]);
++        } break;
++        case 'M':
++            cur = build_gdp(inp->get_recr(), cur, il);
++            break;
++    }
++    if (gate) {
++        cur = ggml_mul(ctx0, cur, gate);
++    }
++    cur = ggml_add(ctx0, residual, cur);
++    cb(cur, "l_out", il);
++    return cur;
++}
++
++ggml_tensor * llama_model_dory2::graph::build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, int il) {
++    const auto & l = model.layers[il];
++    const int64_t sk = hparams.ssm_d_state;
++    const int64_t hk = hparams.ssm_n_group;
++    const int64_t hv = hparams.ssm_dt_rank;
++    const int64_t sv = hparams.ssm_d_inner / hv;
++    const int64_t m = hparams.ssm_n_householder;
++    const int64_t nt = ubatch.n_seq_tokens;
++    const int64_t ns = ubatch.n_seqs;
++    const int64_t kd = sk*hk;
++    const int64_t vd = sv*hv;
++    const int64_t cd = m*vd + (m + 1)*kd;
++    GGML_ASSERT(ubatch.equal_seqs() && nt*ns == n_tokens);
++
++    auto * q = build_lora_mm(l.wq, cur);
++    auto * k = build_lora_mm(l.wk, cur);
++    auto * v = build_lora_mm(l.wv, cur);
++    auto * z = build_lora_mm(l.wqkv_gate, cur);
++    auto * mixed = ggml_concat(ctx0, ggml_concat(ctx0, v, k, 0), q, 0);
++    mixed = ggml_reshape_3d(ctx0, mixed, cd, nt, ns);
++    auto * conv_all = inp->mctx->get_r_l(il);
++    auto * state_all = inp->mctx->get_s_l(il);
++    auto * conv = build_conv_state(inp, conv_all, mixed, hparams.ssm_d_conv, cd, il);
++    conv = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));
++
++    const auto section = [&](int64_t dim, int64_t count, int64_t offset) {
++        return ggml_cont(ctx0, ggml_view_4d(ctx0, conv, dim, count, nt, ns,
++                dim*ggml_element_size(conv), conv->nb[1], conv->nb[2], offset*ggml_element_size(conv)));
++    };
++    v = ggml_reshape_4d(ctx0, section(vd, m, 0), sv, hv, m*nt, ns);
++    k = ggml_reshape_4d(ctx0, section(kd, m, m*vd), sk, hk, m*nt, ns);
++    q = ggml_reshape_4d(ctx0, section(kd, 1, m*(vd + kd)), sk, hk, nt, ns);
++    k = build_gdn_l2_norm(ctx0, k, 1e-6f);
++    q = build_gdn_l2_norm(ctx0, q, 1e-6f);
++    q = ggml_reshape_4d(ctx0, q, kd, 1, nt, ns);
++    q = ggml_reshape_4d(ctx0, ggml_repeat_4d(ctx0, q, kd, m, nt, ns), sk, hk, m*nt, ns);
++    const auto repeat_heads = [&](ggml_tensor * x) {
++        x = ggml_reshape_4d(ctx0, x, sk, 1, hk, m*nt*ns);
++        return ggml_reshape_4d(ctx0, ggml_repeat_4d(ctx0, x, sk, hv/hk, hk, m*nt*ns), sk, hv, m*nt, ns);
++    };
++    q = repeat_heads(q);
++    k = repeat_heads(k);
++
++    auto * a = ggml_add(ctx0, build_lora_mm(l.ssm_alpha, cur), l.ssm_dt);
++    auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, a), l.ssm_a);
++    g = ggml_reshape_4d(ctx0, g, hv, 1, nt, ns);
++    g = ggml_reshape_4d(ctx0, ggml_pad(ctx0, g, 0, m - 1, 0, 0), 1, hv, m*nt, ns);
++    auto * b = ggml_reshape_4d(ctx0, ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, cur)), 1, hv, m*nt, ns);
++    auto * state = ggml_reshape_4d(ctx0, build_rs(inp, state_all, hparams.n_embd_s(), ns), sk, sv, hv, ns);
++    // The pinned CPU GDN accepts square states only. Zero value channels
++    // evolve independently. Discard them before storing the recurrent state.
++    GGML_ASSERT(sk >= sv);
++    if (sk != sv) {
++        v = ggml_pad(ctx0, v, sk - sv, 0, 0, 0);
++        state = ggml_pad(ctx0, state, 0, sk - sv, 0, 0);
++    }
++    auto result = build_delta_net(q, k, v, g, b, state, il);
++    if (sk != sv) {
++        auto * s = result.second;
++        result.second = ggml_cont(ctx0, ggml_view_4d(ctx0, s, sk, sv, hv, ns, s->nb[1], s->nb[2], s->nb[3], 0));
++    }
++    auto * out = result.first;
++    state = result.second;
++    out = ggml_view_4d(ctx0, out, sv, hv, nt, ns, out->nb[1], m*out->nb[2], out->nb[3], (m - 1)*out->nb[2]);
++    const size_t offset = inp->mctx->get_head()*hparams.n_embd_s()*ggml_element_size(state_all);
++    auto * dst = ggml_view_2d(ctx0, state_all, hparams.n_embd_s(), ns, state_all->nb[1], offset);
++    ggml_build_forward_expand(gf, ggml_cpy(ctx0, state, dst));
++    out = ggml_cont_2d(ctx0, out, vd, n_tokens);
++    out = ggml_mul(ctx0, out, ggml_silu(ctx0, z));
++    out = ggml_reshape_3d(ctx0, out, vd/hk, hk, n_tokens);
++    out = ggml_rms_norm(ctx0, out, hparams.f_norm_rms_eps);
++    out = ggml_mul(ctx0, ggml_reshape_2d(ctx0, out, vd, n_tokens), l.ssm_norm);
++    return build_lora_mm(l.ssm_out, out);
++}
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
 new file mode 100644
 index 0000000..15aaa6d
@@ -1474,7 +1959,7 @@ index 0000000..1aef8e0
 +    build_output(cur, blocks);
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index 6c938c4..f8ed8be 100644
+index 6c938c4..7c58513 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -2401,6 +2401,90 @@ struct llama_model_falcon_h1 : public llama_model_base {
@@ -1568,3 +2053,48 @@ index 6c938c4..f8ed8be 100644
  struct llama_model_lfm2 : public llama_model_base {
      llama_model_lfm2(const struct llama_model_params & params) : llama_model_base(params) {}
      void load_arch_hparams(llama_model_loader & ml) override;
+@@ -3159,3 +3243,44 @@ struct llama_model_kolibri1 : public llama_model_base {
+
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+ };
++
++struct llama_model_dory2 : public llama_model_base {
++    llama_model_dory2(const llama_model_params & params) : llama_model_base(params) {}
++
++    struct linear {
++        ggml_tensor * weight = nullptr;
++        ggml_tensor * bias = nullptr;
++    };
++
++    struct conditioning {
++        linear gamma, beta, gate, adapter_gate;
++        ggml_tensor * adapter_up = nullptr;
++        ggml_tensor * adapter_down = nullptr;
++    };
++
++    uint32_t n_input = 0, n_recurrent = 0, n_output = 0, n_loops = 0;
++    uint32_t n_cond = 0, max_loops = 0, adapter_rank = 0;
++    bool input_mixing = false;
++    std::string pattern;
++    std::vector<uint32_t> physical;
++    std::vector<uint32_t> cache_layer;
++    std::vector<conditioning> cond;
++    linear cond_up, cond_down, entry_gamma, entry_beta, exit_gate, input_mix, state_update;
++    ggml_tensor * entry_norm = nullptr;
++    ggml_tensor * state_alpha = nullptr;
++
++
++    void load_arch_hparams(llama_model_loader & ml) override;
++    void load_arch_tensors(llama_model_loader & ml) override;
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++
++    struct graph : public llm_build_delta_net_base {
++        const llama_model_dory2 & model;
++
++        graph(const llama_model_dory2 & model, const llm_graph_params & params);
++        ggml_tensor * build_linear(const linear & layer, ggml_tensor * cur);
++        ggml_tensor * build_condition(float progress, float budget);
++        ggml_tensor * build_layer(llm_graph_input_mem_hybrid * inp, ggml_tensor * cur, ggml_tensor * condition, int il);
++        ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, int il);
++    };
++};

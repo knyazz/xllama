@@ -669,6 +669,203 @@ static void run_inkling_test(std::string& body, int task) {
 }
             #endif
 
+            #ifdef XLLAMA_USE_LLAMA
+// Private headless import. Accept only the pinned file assembled from exact-size
+// parts. The separate staging folder and exclusive creation protect existing files.
+static void inspect_dory(std::string& body) {
+    using namespace winrt::Windows::Security::Cryptography;
+    using namespace winrt::Windows::Security::Cryptography::Core;
+    namespace fs = std::filesystem;
+    const fs::path models =
+        fs::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models";
+    const auto target = models / L"dory2-q4km" / L"Dory2.0-4B-Q4_K_M.gguf";
+    constexpr uint64_t bytes = 2693927648ull;
+    constexpr uint64_t extent = 256ull << 20;
+    const auto expected = L"33983d7eaee7fb9617af05f98b6cad81e636153d6cb4bd12c90c115f014ddd99";
+    const auto provider = HashAlgorithmProvider::OpenAlgorithm(HashAlgorithmNames::Sha256());
+    const auto hash = provider.CreateHash();
+    std::vector<uint8_t> buffer(1024 * 1024);
+    auto source = target;
+    if (!fs::exists(target)) {
+        const auto temp = models / L"dory2-stage" / L"import.tmp";
+        if (fs::space(models).available < bytes + (512ull << 20)) {
+            body += "dory.space_low=1\r\n";
+            return;
+        }
+        HANDLE raw = CreateFile2(temp.c_str(), GENERIC_WRITE, 0, CREATE_NEW, nullptr);
+        if (raw == INVALID_HANDLE_VALUE) {
+            body += "dory.create_failed=1\r\n";
+            return;
+        }
+        winrt::handle out{raw};
+        uint64_t left = bytes;
+        for (int i = 0; left; ++i) {
+            const auto part = models / L"dory2-stage" / ("part-" + std::to_string(i) + ".bin");
+            uint64_t remain = left < extent ? left : extent;
+            if (fs::file_size(part) != remain) {
+                body += "dory.bad_length=" + std::to_string(i) + "\r\n";
+                return;
+            }
+            std::ifstream in(part, std::ios::binary);
+            left -= remain;
+            while (remain) {
+                const auto n = static_cast<DWORD>(remain < buffer.size() ? remain : buffer.size());
+                DWORD written = 0;
+                if (!in.read(reinterpret_cast<char*>(buffer.data()), n) ||
+                    !WriteFile(out.get(), buffer.data(), n, &written, nullptr) || written != n) {
+                    body += "dory.copy_failed=" + std::to_string(i) + "\r\n";
+                    return;
+                }
+                remain -= n;
+            }
+        }
+        out.close();
+        if (fs::exists(target))
+            return;
+        source = temp;
+    }
+    if (fs::file_size(source) != bytes)
+        return;
+    std::ifstream in(source, std::ios::binary);
+    for (uint64_t left = bytes; left;) {
+        const auto n = static_cast<size_t>(left < buffer.size() ? left : buffer.size());
+        if (!in.read(reinterpret_cast<char*>(buffer.data()), n))
+            return;
+        hash.Append(CryptographicBuffer::CreateFromByteArray(
+            winrt::array_view<const uint8_t>(buffer.data(), buffer.data() + n)));
+        left -= n;
+    }
+    in.close();
+    const auto digest = CryptographicBuffer::EncodeToHexString(hash.GetValueAndReset());
+    body += "dory.sha256=" + winrt::to_string(digest) + "\r\n";
+    if (_wcsicmp(digest.c_str(), expected))
+        return;
+    if (source != target) {
+        if (fs::exists(target))
+            return;
+        fs::rename(source, target);
+    }
+    llama_backend_init();
+    auto params = llama_model_default_params();
+    params.no_alloc = true;
+    params.use_extra_bufts = false;
+    params.n_gpu_layers = 0;
+    params.load_mode = LLAMA_LOAD_MODE_NONE;
+    auto* model = llama_model_load_from_file(target.u8string().c_str(), params);
+    if (model) {
+        body += "dory.layers=" + std::to_string(llama_model_n_layer(model)) + "\r\n";
+        body += "dory.vocab=" + std::to_string(llama_vocab_n_tokens(llama_model_get_vocab(model))) +
+                "\r\n";
+        llama_model_free(model);
+    }
+    llama_backend_free();
+}
+            #endif
+
+            #ifdef XLLAMA_USE_LLAMA
+static void run_dory_test(std::string& body, int task) {
+    using namespace std::chrono;
+    auto record = [&](const std::string& key, uint64_t value) {
+        body += key + "=" + std::to_string(value) + "\r\n";
+    };
+    record("limit_mib", ::xllama::app_memory_limit_mb());
+    if (::xllama::app_memory_limit_mb() < 5000 || (task < 1 || task > 2))
+        return;
+    const auto model_path =
+        std::filesystem::path(ApplicationData::Current().LocalFolder().Path().c_str()) / L"models" /
+        L"dory2-q4km" / L"Dory2.0-4B-Q4_K_M.gguf";
+    if (std::filesystem::file_size(model_path) != 2693927648ull)
+        return;
+    const auto path = model_path.u8string();
+    auto begin = steady_clock::now();
+    auto elapsed = [&]() {
+        return duration_cast<microseconds>(steady_clock::now() - begin).count();
+    };
+    llama_model_kv_override kv[3] = {};
+    std::memcpy(kv[0].key, "dory2.num_loops", sizeof("dory2.num_loops"));
+    kv[0].tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+    kv[0].val_i64 = 2;
+    std::memcpy(kv[1].key, "dory2.recurrent_kv_cache_mode",
+                sizeof("dory2.recurrent_kv_cache_mode"));
+    kv[1].tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+    std::memcpy(kv[1].val_str, "per_loop", sizeof("per_loop"));
+    llama_backend_init();
+    struct Shutdown {
+        ~Shutdown() {
+            llama_backend_free();
+        }
+    } shutdown;
+    auto mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    mp.use_extra_bufts = false;
+    mp.load_mode = LLAMA_LOAD_MODE_NONE;
+    mp.kv_overrides = kv;
+    std::unique_ptr<llama_model, decltype(&llama_model_free)> model(
+        llama_model_load_from_file(path.c_str(), mp), llama_model_free);
+    if (!model)
+        return;
+    record("layers", llama_model_n_layer(model.get()));
+    record("load_us", elapsed());
+    record("after_load_mib", ::xllama::working_set_mb());
+    auto cp = llama_context_default_params();
+    cp.n_ctx = 2048;
+    cp.n_batch = 512;
+    cp.n_ubatch = 64;
+    record("ubatch", cp.n_ubatch);
+    cp.n_threads = 5;
+    cp.n_threads_batch = 5;
+    std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
+        llama_init_from_model(model.get(), cp), llama_free);
+    if (!ctx)
+        return;
+    auto vocab = llama_model_get_vocab(model.get());
+    const std::string prompt =
+        std::string("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n") +
+        (task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
+                   : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
+                     u8"диапазоном. Приведи три проверки assert. Верни только код.") +
+        "<|im_end|>\n<|im_start|>assistant\n<think></think>";
+    std::vector<llama_token> ids(512);
+    int n = llama_tokenize(vocab, prompt.data(), static_cast<int>(prompt.size()), ids.data(),
+                           static_cast<int>(ids.size()), true, true);
+    if (n <= 0)
+        return;
+    record("input_tokens", n);
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+        llama_sampler_init_greedy(), llama_sampler_free);
+    if (!sampler)
+        return;
+    std::string text;
+    begin = steady_clock::now();
+    int steps = 0;
+    for (int step = 0; step < (task == 1 ? 16 : 180); ++step) {
+        if (llama_decode(ctx.get(), llama_batch_get_one(ids.data(), n)))
+            return;
+        if (!step) {
+            record("prefill_us", elapsed());
+            begin = steady_clock::now();
+        } else
+            ++steps;
+        auto tok = llama_sampler_sample(sampler.get(), ctx.get(), -1);
+        if (llama_vocab_is_eog(vocab, tok))
+            break;
+        char buf[2048];
+        int z = llama_token_to_piece(vocab, tok, buf, sizeof(buf), 0, true);
+        if (z < 0)
+            return;
+        text.append(buf, z);
+        if (text.find("<|end_message|>") != std::string::npos)
+            break;
+        ids[0] = tok;
+        n = 1;
+    }
+    record("decode_us", elapsed());
+    record("decode_steps", steps);
+    record("peak_mib", ::xllama::peak_working_set_mb());
+    body += "answer=" + text + "\r\n";
+}
+            #endif
+
 // Private headless import. Accept only the pinned file assembled from exact-size
 // parts. The separate staging folder and exclusive creation protect existing files.
 static void inspect_inkling(std::string& body) {
@@ -948,6 +1145,24 @@ static void run_storage_probe() {
             task >= 1 && task <= 8) {
             try {
                 run_inkling_test(body, task);
+            } catch (const std::exception& e) {
+                body += "error=" + std::string(e.what()) + "\r\n";
+            }
+            ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
+            return;
+        }
+        if (::xllama::read_local_int("dory-import.txt", 0) == 1) {
+            try {
+                inspect_dory(body);
+            } catch (const std::exception& e) {
+                body += "error=" + std::string(e.what()) + "\r\n";
+            }
+            ::xllama::write_local_receipt("storage-result.txt", body, "done\r\n");
+            return;
+        }
+        if (const int t = ::xllama::read_local_int("dory-test.txt", 0); t == 1 || t == 2) {
+            try {
+                run_dory_test(body, t);
             } catch (const std::exception& e) {
                 body += "error=" + std::string(e.what()) + "\r\n";
             }

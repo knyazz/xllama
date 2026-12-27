@@ -67,7 +67,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
         sp.n_threads = 5;
         sp.n_ctx = 2048;
         sp.n_batch = 512;
-        sp.n_ubatch = 128;
+        sp.n_ubatch = 64;
         sp.n_gpu_layers = 0;
         sp.prefix_snapshots = false;
         sp.prompt_lookup = false;
