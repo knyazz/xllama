@@ -101,7 +101,7 @@ void CSMain(uint tid : SV_GroupIndex, uint3 gid : SV_GroupID) {
         float values[STRIPES];
         [unroll]
         for (uint j = 0; j < STRIPES; ++j)
-            values[j] = partial[c][j][r];
+            values[j] = partial[c][r][j];
         [unroll]
         for (uint step = STRIPES / 2; step > 0; step >>= 1) {
             [unroll]
