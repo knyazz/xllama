@@ -801,6 +801,7 @@ class LlamaSession final : public Session {
             explicit GdnRows(bool enabled) : active(enabled) {
                 if (active) {
                     ggml_cpu_xl_gdn_rows(true);
+                    ggml_cpu_xl_fuse(read_local_int("dory-fuse.txt", 0) == 1);
                     ggml_cpu_xl_compact(read_local_int("dory-compact.txt", 0) == 1);
                     log_output("[xllama] dory gdn rows=8\n");
                 }
@@ -808,8 +809,10 @@ class LlamaSession final : public Session {
             void finish() {
                 if (active) {
                     char msg[100];
-                    snprintf(msg, sizeof(msg), "[xllama] dory gdn active_heads=%d compact=%d\n",
-                             ggml_cpu_xl_gdn_rows(false), ggml_cpu_xl_compact(false));
+                    snprintf(msg, sizeof(msg),
+                             "[xllama] dory gdn active_heads=%d compact=%d fused=%d\n",
+                             ggml_cpu_xl_gdn_rows(false), ggml_cpu_xl_compact(false),
+                             ggml_cpu_xl_fuse(false));
                     log_output(msg);
                 }
                 active = false;
@@ -1944,6 +1947,14 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         return nullptr;
     }
 
+    #ifdef _WIN32
+    if (streamed && read_local_int("inkling-retire.txt", 0) == 1) {
+        const auto initial = working_set_mb();
+        const bool released = ggml_d3d12_retire_idle_prefill();
+        log_output("[xllama] Inkling prefill release=" + std::to_string(released) + " before=" +
+                   std::to_string(initial) + " after=" + std::to_string(working_set_mb()) + "\n");
+    }
+    #endif
     install_llama_log();
     // Admission before any weight is read: the dry run sizes weights, context
     // (the real per-layer KV and recurrent state) and compute buffers for the

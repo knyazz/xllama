@@ -572,6 +572,10 @@ bool ggml_d3d12_register();
 // the process. Never creates the device; false on non-Windows.
 bool ggml_d3d12_disabled();
 bool ggml_d3d12_flash_decode_ready();
+#ifdef _WIN32
+// Drop only completed prefill resources before opening a CPU-only expert stream.
+bool ggml_d3d12_retire_idle_prefill();
+#endif
 
 // --- Console selftest (d3d12be.flag) ---
 

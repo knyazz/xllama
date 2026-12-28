@@ -2206,7 +2206,8 @@ diff --git a/common/jinja/value.h b/common/jinja/value.h
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
-@@ -10,2 +10,6 @@
+@@ -10,2 +10,7 @@
++    GGML_BACKEND_API int ggml_cpu_xl_fuse(bool on);
 +    GGML_BACKEND_API bool ggml_cpu_xl_compact_enabled(void);
 +    GGML_BACKEND_API int ggml_cpu_xl_compact(bool on);
 +    GGML_BACKEND_API int ggml_cpu_xl_gdn_rows(bool enabled);
@@ -2216,16 +2217,22 @@ diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
-@@ -11097,4 +11097,22 @@
+@@ -11097,4 +11097,28 @@
 
  // ggml_compute_forward_gated_delta_net
 +#include <atomic>
++static std::atomic<bool> xl_fused{false};
++static std::atomic<int> xl_fused_hits{0};
 +static std::atomic<int> xl_hits{0};
 +static std::atomic<bool> xl_gdn_rows{false};
 +
 +static thread_local bool xl_compact = false;
 +static std::atomic<int> xl_shared{0};
 +extern "C" {
++GGML_BACKEND_API int ggml_cpu_xl_fuse(bool on) {
++    xl_fused.store(on, std::memory_order_relaxed);
++    return xl_fused_hits.exchange(0);
++}
 +GGML_BACKEND_API bool ggml_cpu_xl_compact_enabled(void) { return xl_compact; }
 +GGML_BACKEND_API int ggml_cpu_xl_compact(bool on) {
 +    xl_compact = on;
@@ -2239,7 +2246,7 @@ diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
 +
  static void ggml_compute_forward_gated_delta_net_one_chunk(
      const ggml_compute_params * params,
-@@ -11173,6 +11191,11 @@
+@@ -11173,6 +11197,11 @@
          const int64_t iv3 = ir / H; // sequence
 
 -        const int64_t iq1 = iv1 % neq1;
@@ -2253,7 +2260,7 @@ diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
 +        const int64_t ik1 = shared ? iq1 : iv1 % nek1;
 
          const int64_t iq3 = iv3 / rq3;
-@@ -11200,4 +11223,37 @@
+@@ -11200,4 +11229,66 @@
              const float beta_val = *(const float *)((const char *)src_beta->data + iv3 * nbb3 + t * nbb2 + iv1 * nbb1);
              const float * g_d    =  (const float *)((const char *)src_g->data    + iv3 * nbg3 + t * nbg2 + iv1 * nbg1);
 +
@@ -2266,6 +2273,35 @@ diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
 +                const bool emit = t % 3 == 2;
 +                memset(attn_data, 0, 64 * sizeof(float));
 +                const float decay = expf(g_d[0]);
++#if defined(__AVX2__) && GGML_F32_STEP == 32 && GGML_F32_EPR == 8
++                if (xl_fused.load(std::memory_order_relaxed)) {
++                    if (t == 0) xl_fused_hits.fetch_add(1, std::memory_order_relaxed);
++                    const auto factor = GGML_F32_VEC_SET1(decay);
++                    for (int row = 0; row < 32; ++row) {
++                        float * dest = s_out + row * 64;
++                        GGML_F32_VEC values[8], dot[4] = {};
++                        for (int l = 0; l < 8; ++l) {
++                            values[l] = GGML_F32_VEC_MUL(GGML_F32_VEC_LOAD(dest + l*8), factor);
++                            dot[l%4] = GGML_F32_VEC_FMA(dot[l%4], values[l], GGML_F32_VEC_LOAD(k_d + l*8));
++                        }
++                        float projected;
++                        GGML_F32_VEC_REDUCE(projected, dot);
++                        const auto update = GGML_F32_VEC_SET1((v_d[row] - projected) * beta_val);
++                        GGML_F32_VEC result[4] = {};
++                        for (int l = 0; l < 8; ++l) {
++                            const auto next = GGML_F32_VEC_FMA(values[l], GGML_F32_VEC_LOAD(k_d + l*8), update);
++                            GGML_F32_VEC_STORE(dest + l*8, next);
++                            if (emit) result[l%4] = GGML_F32_VEC_FMA(result[l%4], next, GGML_F32_VEC_LOAD(q_d + l*8));
++                        }
++                        if (emit) {
++                            GGML_F32_VEC_REDUCE(projected, result);
++                            attn_data[row] = projected * scale;
++                        }
++                    }
++                    attn_data += S_v * H;
++                    continue;
++                }
++#endif
 +                constexpr int rows = 8;
 +                for (int j = 0; j < 32; j += rows) {
 +                    ggml_vec_scale_f32(rows * 64, s_out + j * 64, decay);

@@ -426,16 +426,29 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     }
 };
 
-bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
-    try {
-        static std::mutex mu;
-        std::lock_guard<std::mutex> guard(mu);
-        static auto release = [](PrefillCommands* cmd) {
+struct PrefillCache {
+    struct Release {
+        void operator()(PrefillCommands* cmd) const noexcept {
             if (!cmd->pending())
                 delete cmd;
-        };
-        static std::unique_ptr<PrefillCommands, decltype(release)> state(new PrefillCommands,
-                                                                         release);
+        }
+    };
+    std::mutex mutex;
+    std::unique_ptr<PrefillCommands, Release> state;
+};
+
+PrefillCache& prefill_cache() {
+    static PrefillCache cache;
+    return cache;
+}
+
+bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
+    try {
+        auto& cache = prefill_cache();
+        std::lock_guard<std::mutex> guard(cache.mutex);
+        auto& state = cache.state;
+        if (!state)
+            state.reset(new PrefillCommands);
         auto* g = ready_gpu.load(std::memory_order_acquire);
         if (!g || !g->init.ok || g->lifetime.disabled || state->disabled || state->pending())
             return false;
@@ -855,6 +868,18 @@ bool init_gpu(Gpu& g) {
 }
 
 } // namespace
+
+bool ggml_d3d12_retire_idle_prefill() {
+    auto& cache = prefill_cache();
+    std::lock_guard<std::mutex> guard(cache.mutex);
+    auto& state = cache.state;
+    if (!state || state->disabled || state->pending() || !state->mapped)
+        return false;
+    state->scratch->Unmap(0, nullptr);
+    state->mapped = nullptr;
+    state.reset();
+    return true;
+}
 
 namespace d3d12_detail {
 
