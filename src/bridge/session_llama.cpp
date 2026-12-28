@@ -778,7 +778,7 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
-                const size_t head = (std::min)(size_t{512}, ((seq_n - 1) / 64) * 64);
+                const size_t head = (std::min)(size_t{512}, ((seq_n - 12) / 64) * 64);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
