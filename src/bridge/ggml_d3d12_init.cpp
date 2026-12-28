@@ -11,6 +11,8 @@
         #include "ggml-cpu.h"
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_broadcast_mul_f32_dxil.h"
+        #include "ggml_d3d12_dory24_decode_merge_dxil.h"
+        #include "ggml_d3d12_dory24_decode_partial_dxil.h"
         #include "ggml_d3d12_flash_decode_dxil.h"
         #include "ggml_d3d12_flash_dory24_dxil.h"
         #include "ggml_d3d12_flash_mqa256_dxil.h"
@@ -139,7 +141,10 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[4] - offsets[3]);
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
-    ComPtr<ID3D12PipelineState> dory_pso, local_mqa, global_mqa, late_mqa, partial, merge;
+    ComPtr<ID3D12PipelineState> dory_partial, dory_merge, dory_pso, local_mqa, global_mqa, late_mqa,
+        partial, merge;
+    bool dory_decode = false;
+    unsigned dory_tokens = 0;
     int mqa_variant = 0;
     unsigned dory_calls = 0, decode_calls = 0;
     unsigned late_calls = 0, local_calls = 0, global_calls = 0;
@@ -160,6 +165,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             err = "budget";
             return false;
         }
+        dory_decode = ::xllama::read_local_int("dory-decode.txt", 0) == 1;
         mqa_variant = g.options.gemma_mqa_variant;
         device = g.device;
         queue = g.queue;
@@ -264,8 +270,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             keys > (mqa    ? mqa_keys
                     : dory ? dory_keys
                            : 12288u) ||
-            keys % 64 || !n || (n == 1 && dim != 512) || n > 512 || !ggml_is_contiguous(dst) ||
-            ggml_nbytes(dst) != n * stride || q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2) {
+            keys % 64 || !n || (n == 1 && dim != 512 && !(dory && dory_decode)) || n > 512 ||
+            !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride || q->nb[0] != 4 ||
+            k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
         }
@@ -280,13 +287,27 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                 desc.CS = code;
                 return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&target)));
             };
-            if (!create(partial,
-                        {kGgmlD3d12MqaDecodePartialDxil, kGgmlD3d12MqaDecodePartialDxilSize}) ||
-                !create(merge, {kGgmlD3d12MqaDecodeMergeDxil, kGgmlD3d12MqaDecodeMergeDxilSize})) {
-                err = "mqa-pipeline";
-                return false;
+            if (dory) {
+                static_assert((4096ull + (dory_keys / 64) * 24 * 130) * sizeof(float) <=
+                              offsets[1]);
+                if (!create(dory_partial, {kGgmlD3d12Dory24DecodePartialDxil,
+                                           kGgmlD3d12Dory24DecodePartialDxilSize}) ||
+                    !create(dory_merge, {kGgmlD3d12Dory24DecodeMergeDxil,
+                                         kGgmlD3d12Dory24DecodeMergeDxilSize})) {
+                    err = "dory-pipeline";
+                    return false;
+                }
+                pipeline = dory_partial.Get();
+            } else {
+                if (!create(partial,
+                            {kGgmlD3d12MqaDecodePartialDxil, kGgmlD3d12MqaDecodePartialDxilSize}) ||
+                    !create(merge,
+                            {kGgmlD3d12MqaDecodeMergeDxil, kGgmlD3d12MqaDecodeMergeDxilSize})) {
+                    err = "mqa-pipeline";
+                    return false;
+                }
+                pipeline = partial.Get();
             }
-            pipeline = partial.Get();
         } else if (dory) {
             if (!dory_pso) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
@@ -375,8 +396,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
             barrier.UAV.pResource = scratch.Get();
             cl->ResourceBarrier(1, &barrier);
-            cl->SetPipelineState(merge.Get());
-            cl->Dispatch(heads, 4, 1);
+            cl->SetPipelineState(dory ? dory_merge.Get() : merge.Get());
+            cl->Dispatch(heads, dory ? 1u : 4u, 1);
         } else {
             cl->Dispatch(heads, padded / 16, 1);
         }
@@ -411,7 +432,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         if (dory)
             ++dory_calls;
         if (decode)
-            ++decode_calls;
+            dory ? ++dory_tokens : ++decode_calls;
         if (dim == 256)
             ++local_calls;
         if (dim == 512)
@@ -426,10 +447,10 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
-                       " reference_abs=" + std::to_string(reference_error) + " decode512=" +
-                       std::to_string(decode_calls) + " mqa256=" + std::to_string(local_calls) +
-                       " mqa512=" + std::to_string(global_calls) +
-                       " late512=" + std::to_string(late_calls) +
+                       " reference_abs=" + std::to_string(reference_error) + " dory_decode=" +
+                       std::to_string(dory_tokens) + " decode512=" + std::to_string(decode_calls) +
+                       " mqa256=" + std::to_string(local_calls) + " mqa512=" +
+                       std::to_string(global_calls) + " late512=" + std::to_string(late_calls) +
                        " skip_masked=" + std::to_string(mqa_variant != 0) +
                        " mqa_variant=" + std::to_string(mqa_variant) + "\n");
         return true;
@@ -463,6 +484,10 @@ bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
         if (!g || !g->init.ok || g->lifetime.disabled || state->disabled || state->pending())
             return false;
         std::string err;
+        // A disabled Dory experiment is not a GPU error. Avoid nine fallback logs per token.
+        if (dst->src[0]->ne[1] == 1 && dst->src[0]->ne[2] == 24 && state->mapped &&
+            !state->dory_decode)
+            return false;
         if ((!state->mapped && !state->init(*g, err)) || !state->dispatch(dst, compare, err)) {
             state->disabled = err != "layout" && err != "dory-pipeline" && err != "mqa-pipeline";
             log_output("[xllama] gqa_gpu: fallback " + err + "\n");

@@ -450,9 +450,9 @@ index 85e1701..95a5041 100644
 +    // Only the GPU can pad incomplete query tiles. Keep the CPU planner unchanged.
 +    const bool gpu_prefill = !use_ref && (dst->op_params[5] == 3 || dst->op_params[5] == 4) &&
 +                             neq1 > 1 && neq1 <= 512 && (ggml_gqa_layout(dst) || gemma || ggml_gqa_shape(dst, 24));
-+    const bool gpu_decode = !use_ref && gemma && neq0 == 512 && neq1 == 1 && nek1 >= 2048 &&
++    const bool gpu_decode = !use_ref && neq1 == 1 && nek1 >= 2048 &&
 +                            (dst->op_params[5] == 3 || dst->op_params[5] == 4) &&
-+                            gqa_global_decode.load(std::memory_order_relaxed);
++                            ((gemma && neq0 == 512 && gqa_global_decode.load(std::memory_order_relaxed)) || (nek1 >= 8192 && ggml_gqa_shape(dst, 24)));
 +    const auto offload = (gpu_prefill || gpu_decode) ? gqa_offload.load(std::memory_order_acquire) : nullptr;
 +    if (offload && dst->op_params[5] == 4) {
 +        // Publish the outcome before workers reuse scratch on fallback.
