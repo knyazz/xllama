@@ -799,8 +799,12 @@ class LlamaSession final : public Session {
                 }
             }
             void finish() {
-                if (active)
-                    ggml_cpu_xl_gdn_rows(false);
+                if (active) {
+                    char msg[100];
+                    snprintf(msg, sizeof(msg), "[xllama] dory gdn active_heads=%d\n",
+                             ggml_cpu_xl_gdn_rows(false));
+                    log_output(msg);
+                }
                 active = false;
             }
             ~GdnRows() {
