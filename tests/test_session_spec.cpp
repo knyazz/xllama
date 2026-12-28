@@ -339,3 +339,24 @@ TEST_CASE("Gemma MQA permits opt-in tiled decode only on the plain E2B Q4_0 prof
     CHECK_FALSE(sp.gqa_prefill);
     CHECK_FALSE(sp.gqa_decode);
 }
+
+TEST_CASE("Dory GPU context profiles preserve the batch and invalidate a smaller load") {
+    CatalogueLoad entry;
+    entry.found = entry.gguf = true;
+    const auto load = [&](int n) {
+        entry.n_ctx = n;
+        return resolve_session_params("dory2-q4km", entry, "models", -1);
+    };
+    const auto baseline = load(8192);
+    for (int n : {2048, 4096, 8192, 12288, 16384}) {
+        const auto session = load(n);
+        CHECK(session.n_ctx == n);
+        CHECK(session.n_gpu_layers == 77);
+        CHECK(session.n_batch == 512);
+        CHECK(same_load(baseline, session) == (n == 8192));
+    }
+    for (int n : {0, 8193, 16385, 32768}) {
+        CHECK_FALSE(xllama::dory_gpu_context(n));
+        CHECK(load(n).n_ctx == 2048);
+    }
+}

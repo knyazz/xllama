@@ -15,6 +15,10 @@
 
 namespace xllama {
 
+inline constexpr bool dory_gpu_context(int tokens) {
+    return tokens == 2048 || tokens == 4096 || tokens == 8192 || tokens == 12288 || tokens == 16384;
+}
+
 // The catalogue fields that decide how a model is loaded.
 struct CatalogueLoad {
     bool found = false; // false: not in the catalogue, load with the defaults
@@ -65,7 +69,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
     sp.n_gpu_layers = resolve_gguf_gpu_layers(c.gpu_layers, gpu_layers_knob);
     if (sp.model_path == "dory2-q4km") {
         sp.n_threads = 5;
-        sp.n_ctx = (c.n_ctx == 4096 || c.n_ctx == 8192) ? c.n_ctx : 2048;
+        sp.n_ctx = dory_gpu_context(c.n_ctx) ? c.n_ctx : 2048;
         sp.n_batch = 512;
         sp.n_ubatch = 64;
         sp.n_gpu_layers = 77;
