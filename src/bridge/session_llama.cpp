@@ -778,7 +778,7 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
-                const size_t head = (std::min)(size_t{512}, ((seq_n - 12) / 64) * 64);
+                const size_t head = (std::min)(size_t{1536}, ((seq_n - 12) / 64) * 64);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -790,6 +790,33 @@ class LlamaSession final : public Session {
         // the previous turn (the load, a KV snapshot, an embedding) is dropped
         // here instead of being counted as this turn's prefill.
         D3d12PhaseMeter d3d12_meter(m_gpu_layers);
+        struct PrefillClock {
+            std::array<int64_t, 2 * GGML_OP_COUNT> totals{};
+            bool on;
+            explicit PrefillClock(bool enable) : on(enable) {
+                if (on)
+                    ggml_cpu_xl_profile(totals.data());
+            }
+            ~PrefillClock() {
+                if (on)
+                    ggml_cpu_xl_profile(nullptr);
+            }
+            void finish() {
+                if (!on)
+                    return;
+                ggml_cpu_xl_profile(nullptr);
+                on = false;
+                for (int i = 0; i < GGML_OP_COUNT; i++)
+                    if (totals[2 * i + 1]) {
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "[xllama] cpu-prefill op=%s us=%lld calls=%lld\n",
+                                 ggml_op_name(static_cast<enum ggml_op>(i)),
+                                 (long long)totals[2 * i], (long long)totals[2 * i + 1]);
+                        log_output(msg);
+                    }
+            }
+        } cpu_clock(seq_n > 64 && dory_prefix() && read_local_int("dory-cpu-clock.txt", 0) == 1);
         const auto t_prefill0 = std::chrono::steady_clock::now();
         int n_prefilled = 0;
         bool captured_head = false;
@@ -846,6 +873,7 @@ class LlamaSession final : public Session {
             wd.prefill_done(n_prefilled, res.t_p_eval_ms);
         }
         res.d3d12_prefill = d3d12_meter.take("prefill");
+        cpu_clock.finish();
         res.n_p_eval = n_prefilled;
         res.n_prompt = static_cast<int>(tokens.size());
 
@@ -1341,10 +1369,10 @@ class LlamaSession final : public Session {
         try {
             const size_t size = llama_state_seq_get_size_ext(m_ctx.get(), 0, kPartialState);
             if (bounded_prefix()) {
-                if (dory_prefix()) {
+                {
                     char msg[144];
-                    snprintf(msg, sizeof(msg),
-                             "[xllama] Dory checkpoint candidate n=%zu bytes=%zu\n", n, size);
+                    snprintf(msg, sizeof(msg), "[xllama] %s checkpoint candidate n=%zu bytes=%zu\n",
+                             dory_prefix() ? "Dory" : "Inkling", n, size);
                     log_output(msg);
                     const auto limit = app_memory_limit_mb();
                     if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
