@@ -795,14 +795,15 @@ class LlamaSession final : public Session {
             explicit GdnRows(bool enabled) : active(enabled) {
                 if (active) {
                     ggml_cpu_xl_gdn_rows(true);
+                    ggml_cpu_xl_compact(read_local_int("dory-compact.txt", 0) == 1);
                     log_output("[xllama] dory gdn rows=8\n");
                 }
             }
             void finish() {
                 if (active) {
                     char msg[100];
-                    snprintf(msg, sizeof(msg), "[xllama] dory gdn active_heads=%d\n",
-                             ggml_cpu_xl_gdn_rows(false));
+                    snprintf(msg, sizeof(msg), "[xllama] dory gdn active_heads=%d compact=%d\n",
+                             ggml_cpu_xl_gdn_rows(false), ggml_cpu_xl_compact(false));
                     log_output(msg);
                 }
                 active = false;
@@ -1007,7 +1008,18 @@ class LlamaSession final : public Session {
             dlp.reasoning_close = &reasoning_close;
         }
         wd.enter_decode(n_predict_eff);
+        auto trace_inkling = [&](const char* phase) {
+            if (bounded_prefix() && !dory_prefix()) {
+                char msg[160];
+                snprintf(msg, sizeof(msg), "[xllama] Inkling %s ws=%llu peak=%llu snapshots=%zu\n",
+                         phase, (unsigned long long)working_set_mb(),
+                         (unsigned long long)peak_working_set_mb(), m_checkpoints.size());
+                log_output(msg);
+            }
+        };
+        trace_inkling("decode-start");
         DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
+        trace_inkling("decode-end");
         res.d3d12_decode = d3d12_meter.take("decode");
         const int n_generated = dlr.n_generated;
 
@@ -1393,8 +1405,11 @@ class LlamaSession final : public Session {
             if (bounded_prefix()) {
                 {
                     char msg[144];
-                    snprintf(msg, sizeof(msg), "[xllama] %s checkpoint candidate n=%zu bytes=%zu\n",
-                             dory_prefix() ? "Dory" : "Inkling", n, size);
+                    snprintf(
+                        msg, sizeof(msg),
+                        "[xllama] %s checkpoint candidate n=%zu bytes=%zu ws=%llu snapshots=%zu\n",
+                        dory_prefix() ? "Dory" : "Inkling", n, size,
+                        (unsigned long long)working_set_mb(), m_checkpoints.size());
                     log_output(msg);
                     const auto limit = app_memory_limit_mb();
                     if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
