@@ -304,6 +304,12 @@ class LlamaSession final : public Session {
             }
             if (!for_embedding && !m_rerank && !m_kv_q8 && !m_resident_flash_kv) {
                 cparams.xllama_gqa_prefill = static_cast<uint8_t>(m_gqa_prefill);
+                if (m_gpu_layers > 0 &&
+                    std::filesystem::path(m_model_path).filename() == "Dory2.0-4B-Q4_K_M.gguf") {
+                    const int mode = read_local_int("dory-flash.txt", 0);
+                    cparams.xllama_gqa_prefill =
+                        static_cast<uint8_t>(mode == 3 || mode == 4 ? mode : 0);
+                }
                 cparams.xllama_gqa_decode = static_cast<uint8_t>(m_gqa_decode);
             }
             if (m_resident_flash_kv && !for_embedding) {
@@ -1876,6 +1882,12 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
         tune_gemma_prefill(plan.chat_cparams);
     if (!sp.kv_q8 && !sp.rerank && !sp.resident_flash_kv) {
         plan.chat_cparams.xllama_gqa_prefill = static_cast<uint8_t>(sp.gqa_prefill);
+        if (plan.gpu_layers > 0 &&
+            std::filesystem::path(plan.path).filename() == "Dory2.0-4B-Q4_K_M.gguf") {
+            const int mode = read_local_int("dory-flash.txt", 0);
+            plan.chat_cparams.xllama_gqa_prefill =
+                static_cast<uint8_t>(mode == 3 || mode == 4 ? mode : 0);
+        }
         plan.chat_cparams.xllama_gqa_decode = static_cast<uint8_t>(sp.gqa_decode);
     }
     plan.chat_cparams.offload_kqv |=

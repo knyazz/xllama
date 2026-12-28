@@ -12,6 +12,7 @@
         #include "ggml_d3d12_add_bias_f32_dxil.h"
         #include "ggml_d3d12_broadcast_mul_f32_dxil.h"
         #include "ggml_d3d12_flash_decode_dxil.h"
+        #include "ggml_d3d12_flash_dory24_dxil.h"
         #include "ggml_d3d12_flash_mqa256_dxil.h"
         #include "ggml_d3d12_flash_mqa512_dxil.h"
         #include "ggml_d3d12_flash_mqa_global512_dxil.h"
@@ -131,9 +132,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[4] - offsets[3]);
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
-    ComPtr<ID3D12PipelineState> local_mqa, global_mqa, late_mqa, partial, merge;
+    ComPtr<ID3D12PipelineState> dory_pso, local_mqa, global_mqa, late_mqa, partial, merge;
     int mqa_variant = 0;
-    unsigned decode_calls = 0;
+    unsigned dory_calls = 0, decode_calls = 0;
     unsigned late_calls = 0, local_calls = 0, global_calls = 0;
     unsigned calls = 0;
     float worst = 0;
@@ -202,7 +203,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             double maximum = -1e300;
             float values[512];
             auto unpack = [&](UINT slot, UINT i) {
-                const auto* src = row(dst->src[slot], i, heads == 8 ? 0 : h / 4);
+                const auto* src = row(dst->src[slot], i, heads == 8 ? 0 : h / (heads / 8));
                 ggml_fp16_to_fp32_row(reinterpret_cast<const ggml_fp16_t*>(src), values, dim);
             };
             for (UINT i = 0; i < keys; ++i) {
@@ -245,7 +246,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const auto keys = static_cast<UINT>(k->ne[1]);
         const UINT dim = static_cast<UINT>(q->ne[0]);
         const bool mqa = dim == 256 || dim == 512;
-        const UINT heads = mqa ? 8u : 32u;
+        const bool dory = dim == 128 && q->ne[2] == 24;
+        const UINT heads = mqa ? 8u : dory ? 24u : 32u;
         const UINT kv_heads = mqa ? 1u : 8u;
         const UINT stride = heads * dim * 4;
         if ((!mqa && dim != 128) || q->ne[2] != heads || k->ne[2] != kv_heads ||
@@ -275,6 +277,17 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                 return false;
             }
             pipeline = partial.Get();
+        } else if (dory) {
+            if (!dory_pso) {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+                desc.pRootSignature = root.Get();
+                desc.CS = {kGgmlD3d12FlashDory24Dxil, kGgmlD3d12FlashDory24DxilSize};
+                if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&dory_pso)))) {
+                    err = "dory-pipeline";
+                    return false;
+                }
+            }
+            pipeline = dory_pso.Get();
         } else if (mqa) {
             const bool late = d3d12_late_global(mqa_variant, dim, keys);
             if (late)
@@ -369,7 +382,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             return false;
         }
         if (compare) {
-            if ((n % 64 || (mqa && calls % 35 < 5)) && !check_tail(dst, output, n, keys)) {
+            if ((dory || n % 64 || (mqa && calls % 35 < 5)) && !check_tail(dst, output, n, keys)) {
                 err = "reference";
                 return false;
             }
@@ -385,6 +398,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             return std::to_string(std::chrono::duration<double, std::milli>(elapsed).count());
         };
         ++calls;
+        if (dory)
+            ++dory_calls;
         if (decode)
             ++decode_calls;
         if (dim == 256)
@@ -392,8 +407,12 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         if (dim == 512)
             ++global_calls;
         if (calls == 1 || (decode && (decode_calls == 1 || decode_calls % 56 == 0)) ||
-            calls % (mqa ? 35 : 36) == 0)
+            calls % (mqa    ? 35
+                     : dory ? 9
+                            : 36) ==
+                0)
             log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
+                       " dory24=" + std::to_string(dory_calls) + " rows=" + std::to_string(n) +
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
                        " submit_wait_ms=" + ms(submit_time) + " output_ms=" + ms(output_time) +
@@ -422,7 +441,7 @@ bool prefill_offload(ggml_tensor* dst, bool compare) noexcept {
             return false;
         std::string err;
         if ((!state->mapped && !state->init(*g, err)) || !state->dispatch(dst, compare, err)) {
-            state->disabled = err != "layout" && err != "mqa-pipeline";
+            state->disabled = err != "layout" && err != "dory-pipeline" && err != "mqa-pipeline";
             log_output("[xllama] gqa_gpu: fallback " + err + "\n");
             return false;
         }
