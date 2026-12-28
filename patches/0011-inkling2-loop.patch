@@ -2191,7 +2191,55 @@ diff --git a/common/jinja/value.h b/common/jinja/value.h
 diff --git a/ggml/include/ggml-cpu.h b/ggml/include/ggml-cpu.h
 --- a/ggml/include/ggml-cpu.h
 +++ b/ggml/include/ggml-cpu.h
-@@ -10,2 +10,3 @@
+@@ -10,2 +10,4 @@
++    GGML_BACKEND_API void ggml_cpu_xl_gdn_rows(bool enabled);
 +    GGML_BACKEND_API void ggml_cpu_xl_profile(int64_t * buf);
      // the compute plan that needs to be prepared for ggml_graph_compute()
      // since https://github.com/ggml-org/ggml/issues/287
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -11097,4 +11097,13 @@
+
+ // ggml_compute_forward_gated_delta_net
++#include <atomic>
++static std::atomic<bool> xl_gdn_rows{false};
++
++extern "C" {
++GGML_BACKEND_API void ggml_cpu_xl_gdn_rows(bool enabled) {
++    xl_gdn_rows.store(enabled, std::memory_order_relaxed);
++}
++}
++
+ static void ggml_compute_forward_gated_delta_net_one_chunk(
+     const ggml_compute_params * params,
+@@ -11200,4 +11209,29 @@
+             const float beta_val = *(const float *)((const char *)src_beta->data + iv3 * nbb3 + t * nbb2 + iv1 * nbb1);
+             const float * g_d    =  (const float *)((const char *)src_g->data    + iv3 * nbg3 + t * nbg2 + iv1 * nbg1);
++
++            // Keep each group of state rows hot through both projections.
++            if (!kda && K == 1 && n_tokens > 1 && S_v == 128 &&
++                    xl_gdn_rows.load(std::memory_order_relaxed)) {
++                const float decay = expf(g_d[0]);
++                constexpr int rows = 8;
++                for (int j = 0; j < 128; j += rows) {
++                    ggml_vec_scale_f32(rows * 128, s_out + j * 128, decay);
++                    for (int i = j; i < j + rows; ++i) {
++                        float sum = 0.0f;
++                        ggml_vec_dot_f32(128, &sum, 0, s_out + i * 128, 0, k_d, 0, 1);
++                        delta[i] = (v_d[i] - sum) * beta_val;
++                    }
++                    for (int i = j; i < j + rows; ++i) {
++                        ggml_vec_mad_f32(128, s_out + i * 128, k_d, delta[i]);
++                    }
++                    for (int i = j; i < j + rows; ++i) {
++                        float sum = 0.0f;
++                        ggml_vec_dot_f32(128, &sum, 0, s_out + i * 128, 0, q_d, 0, 1);
++                        attn_data[i] = sum * scale;
++                    }
++                }
++                attn_data += S_v * H;
++                continue;
++            }
+
+             // state is stored transposed: s_out[j*S_v + i] = S[i][j]

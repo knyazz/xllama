@@ -790,6 +790,23 @@ class LlamaSession final : public Session {
         // the previous turn (the load, a KV snapshot, an embedding) is dropped
         // here instead of being counted as this turn's prefill.
         D3d12PhaseMeter d3d12_meter(m_gpu_layers);
+        struct GdnRows {
+            bool active;
+            explicit GdnRows(bool enabled) : active(enabled) {
+                if (active) {
+                    ggml_cpu_xl_gdn_rows(true);
+                    log_output("[xllama] dory gdn rows=8\n");
+                }
+            }
+            void finish() {
+                if (active)
+                    ggml_cpu_xl_gdn_rows(false);
+                active = false;
+            }
+            ~GdnRows() {
+                finish();
+            }
+        } gdn_rows(seq_n > 64 && dory_prefix() && read_local_int("dory-gdn-rows.txt", 0) == 1);
         struct PrefillClock {
             std::array<int64_t, 2 * GGML_OP_COUNT> totals{};
             bool on;
@@ -874,6 +891,7 @@ class LlamaSession final : public Session {
         }
         res.d3d12_prefill = d3d12_meter.take("prefill");
         cpu_clock.finish();
+        gdn_rows.finish();
         res.n_p_eval = n_prefilled;
         res.n_prompt = static_cast<int>(tokens.size());
 
