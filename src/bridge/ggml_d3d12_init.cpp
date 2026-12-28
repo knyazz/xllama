@@ -609,20 +609,42 @@ bool init_gpu(Gpu& g) {
     }
     g.options.prefill_columns = options.prefill_columns;
     if (g.options.prefill_columns >= 4) {
+        #include "ggml_d3d12_mmv_q4_k_c4_joint_stripe_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q4_k_c4_joint_stripe_t64_dxil.h"
+        #include "ggml_d3d12_mmv_q6_k_c4_joint_stripe_t128_dxil.h"
+        #include "ggml_d3d12_mmv_q6_k_c4_joint_stripe_t64_dxil.h"
+        const int stripe_mode = ::xllama::read_local_int("d3d12-k-stripe.txt", 0);
+        log_output("[xllama] d3d12: k_stripe=" + std::to_string(stripe_mode) + "\n");
         const bool joint = ::xllama::read_local_int("d3d12-k-joint.txt", 0) == 1;
         log_output("[xllama] d3d12: k_joint=" + std::to_string(int(joint)) + "\n");
         const void* c4_blobs[kPsoRequiredCount][2] = {
             {kGgmlD3d12MmvQ40C4T64Dxil, kGgmlD3d12MmvQ40C4T128Dxil},
-            {joint ? kGgmlD3d12MmvQ4KC4JointT64Dxil : kGgmlD3d12MmvQ4KC4T64Dxil,
-             joint ? kGgmlD3d12MmvQ4KC4JointT128Dxil : kGgmlD3d12MmvQ4KC4T128Dxil},
-            {joint ? kGgmlD3d12MmvQ6KC4JointT64Dxil : kGgmlD3d12MmvQ6KC4T64Dxil,
-             joint ? kGgmlD3d12MmvQ6KC4JointT128Dxil : kGgmlD3d12MmvQ6KC4T128Dxil}};
+            {(stripe_mode & 1) ? kGgmlD3d12MmvQ4KC4JointStripeT64Dxil
+             : joint           ? kGgmlD3d12MmvQ4KC4JointT64Dxil
+                               : kGgmlD3d12MmvQ4KC4T64Dxil,
+             (stripe_mode & 1) ? kGgmlD3d12MmvQ4KC4JointStripeT128Dxil
+             : joint           ? kGgmlD3d12MmvQ4KC4JointT128Dxil
+                               : kGgmlD3d12MmvQ4KC4T128Dxil},
+            {(stripe_mode & 2) ? kGgmlD3d12MmvQ6KC4JointStripeT64Dxil
+             : joint           ? kGgmlD3d12MmvQ6KC4JointT64Dxil
+                               : kGgmlD3d12MmvQ6KC4T64Dxil,
+             (stripe_mode & 2) ? kGgmlD3d12MmvQ6KC4JointStripeT128Dxil
+             : joint           ? kGgmlD3d12MmvQ6KC4JointT128Dxil
+                               : kGgmlD3d12MmvQ6KC4T128Dxil}};
         const size_t c4_sizes[kPsoRequiredCount][2] = {
             {kGgmlD3d12MmvQ40C4T64DxilSize, kGgmlD3d12MmvQ40C4T128DxilSize},
-            {joint ? kGgmlD3d12MmvQ4KC4JointT64DxilSize : kGgmlD3d12MmvQ4KC4T64DxilSize,
-             joint ? kGgmlD3d12MmvQ4KC4JointT128DxilSize : kGgmlD3d12MmvQ4KC4T128DxilSize},
-            {joint ? kGgmlD3d12MmvQ6KC4JointT64DxilSize : kGgmlD3d12MmvQ6KC4T64DxilSize,
-             joint ? kGgmlD3d12MmvQ6KC4JointT128DxilSize : kGgmlD3d12MmvQ6KC4T128DxilSize}};
+            {(stripe_mode & 1) ? kGgmlD3d12MmvQ4KC4JointStripeT64DxilSize
+             : joint           ? kGgmlD3d12MmvQ4KC4JointT64DxilSize
+                               : kGgmlD3d12MmvQ4KC4T64DxilSize,
+             (stripe_mode & 1) ? kGgmlD3d12MmvQ4KC4JointStripeT128DxilSize
+             : joint           ? kGgmlD3d12MmvQ4KC4JointT128DxilSize
+                               : kGgmlD3d12MmvQ4KC4T128DxilSize},
+            {(stripe_mode & 2) ? kGgmlD3d12MmvQ6KC4JointStripeT64DxilSize
+             : joint           ? kGgmlD3d12MmvQ6KC4JointT64DxilSize
+                               : kGgmlD3d12MmvQ6KC4T64DxilSize,
+             (stripe_mode & 2) ? kGgmlD3d12MmvQ6KC4JointStripeT128DxilSize
+             : joint           ? kGgmlD3d12MmvQ6KC4JointT128DxilSize
+                               : kGgmlD3d12MmvQ6KC4T128DxilSize}};
         for (int i = 0; i < kPsoRequiredCount && g.options.prefill_columns >= 4; ++i) {
             for (int wd = 0; wd < 2; ++wd) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {};
