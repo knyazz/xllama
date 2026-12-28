@@ -126,6 +126,13 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static constexpr UINT64 mib = 1ull << 20;
     static constexpr UINT64 offsets[] = {0, 9 * mib, 17 * mib, 49 * mib, 81 * mib};
     static constexpr UINT mqa_keys = 32768;
+    // Dory packs eight F16 KV heads per key into the existing K and V slots.
+    static constexpr UINT dory_keys = 16384;
+    static constexpr UINT64 dory_kv_bytes = dory_keys * 8ull * 128 * sizeof(std::uint16_t);
+    static_assert(dory_kv_bytes <= offsets[3] - offsets[2]);
+    static_assert(dory_kv_bytes <= offsets[4] - offsets[3]);
+    static_assert(dory_keys <= mqa_keys); // The shared F16 mask holds 512 padded rows.
+
     static constexpr UINT64 scratch_bytes = offsets[4] + mqa_keys * 512ull * sizeof(std::uint16_t);
     // MQA has one KV head with at most 512 half-precision elements per row.
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[3] - offsets[2]);
@@ -253,8 +260,11 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         if ((!mqa && dim != 128) || q->ne[2] != heads || k->ne[2] != kv_heads ||
             v->ne[2] != kv_heads || k->ne[0] != dim || v->ne[0] != dim || v->ne[1] != keys ||
             !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
-            mask->ne[1] < n || !keys || keys > (mqa ? mqa_keys : 12288u) || keys % 64 || !n ||
-            (n == 1 && dim != 512) || n > 512 || !ggml_is_contiguous(dst) ||
+            mask->ne[1] < n || !keys ||
+            keys > (mqa    ? mqa_keys
+                    : dory ? dory_keys
+                           : 12288u) ||
+            keys % 64 || !n || (n == 1 && dim != 512) || n > 512 || !ggml_is_contiguous(dst) ||
             ggml_nbytes(dst) != n * stride || q->nb[0] != 4 || k->nb[0] != 2 || v->nb[0] != 2) {
             err = "layout";
             return false;
