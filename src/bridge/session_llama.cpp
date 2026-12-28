@@ -63,6 +63,17 @@ static_assert(kGgufNThreadsMax == GGML_MAX_N_THREADS,
 
 // Private Series S experiment. Use the same physical batch and thread count
 // for admission and the live context. Leave decode and logical batches alone.
+static void tune_dory_prefill(llama_context_params& cp, const std::string& path) {
+    if (std::filesystem::path(path).filename() != "Dory2.0-4B-Q4_K_M.gguf")
+        return;
+    const int threads = read_local_int("dory-prompt-threads.txt", 0);
+    if (threads == 4 || threads == 6)
+        cp.n_threads_batch = threads;
+    char msg[128];
+    std::snprintf(msg, sizeof(msg), "[xllama] dory prompt: rows=%u threads=%d decode=%d\n",
+                  cp.n_ubatch, cp.n_threads_batch, cp.n_threads);
+    log_output(msg);
+}
 static void tune_gemma_prefill(llama_context_params& cp) {
     const int threads = read_local_int("gemma-prompt-threads.txt", 0);
     const int rows = read_local_int("gemma-prompt-rows.txt", 0);
@@ -280,6 +291,8 @@ class LlamaSession final : public Session {
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
             if (model_is_gemma4_e2b_q40(m_model_path))
                 cparams.swa_full = false;
+            if (m_gpu_layers > 0 && !for_embedding && !m_rerank)
+                tune_dory_prefill(cparams, m_model_path);
             if (m_gpu_layers > 0 && m_gqa_prefill == 4 && !for_embedding && !m_rerank && !m_kv_q8 &&
                 !m_resident_flash_kv && model_is_gemma4_e2b_q40(m_model_path)) {
                 tune_gemma_prefill(cparams);
@@ -1791,6 +1804,8 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
                             sp.kv_q8, sp.prompt_lookup, /*for_embedding=*/false, sp.rerank);
     if (model_is_gemma4_e2b_q40(plan.path))
         plan.chat_cparams.swa_full = false;
+    if (plan.gpu_layers > 0 && !sp.rerank)
+        tune_dory_prefill(plan.chat_cparams, plan.path);
     if (plan.gpu_layers > 0 && sp.gqa_prefill == 4 && !sp.rerank && !sp.kv_q8 &&
         !sp.resident_flash_kv && model_is_gemma4_e2b_q40(plan.path))
         tune_gemma_prefill(plan.chat_cparams);
@@ -1812,8 +1827,10 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
 static bool inkling_file(const std::string& path) {
     return std::filesystem::path(path).filename() == "Inkling-2-Mini-UD-IQ1_S.gguf";
 }
-static constexpr size_t inkling_cache_mib = 2560;
-static SessionMemory inkling_memory() {
+static size_t inkling_cache_size() {
+    return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
+}
+static SessionMemory inkling_memory(size_t inkling_cache_mib) {
     return {1200 + inkling_cache_mib, 400, 128 + 96, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
@@ -1822,7 +1839,7 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
         return std::nullopt;
     install_llama_log();
     if (inkling_file(plan->path))
-        return inkling_memory();
+        return inkling_memory(inkling_cache_size());
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -1840,6 +1857,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
+    const size_t inkling_cache_mib = streamed ? inkling_cache_size() : 0;
     if (streamed &&
         (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
          sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() ||
@@ -1855,7 +1873,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // context this session will create, against the app's memory limit and
     // the GPU budget.
     {
-        auto need = streamed ? std::optional<SessionMemory>(inkling_memory())
+        auto need = streamed ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib))
                              : estimate_session_memory(abs_path, mparams, chat_cparams);
         if (resident_requested) {
             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
@@ -1902,6 +1920,10 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         try {
             if (std::filesystem::file_size(abs_path) != 7764293056ull)
                 throw std::runtime_error("Inkling file size mismatch");
+            char cache_msg[96];
+            std::snprintf(cache_msg, sizeof(cache_msg), "[xllama] inkling cache: %zu MiB\n",
+                          inkling_cache_mib);
+            log_output(cache_msg);
             stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20,
                                                       read_local_int("inkling-ahead.txt", 0) == 1});
             const auto& p = stream->plan();
