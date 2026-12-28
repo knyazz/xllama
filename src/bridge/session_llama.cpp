@@ -778,7 +778,7 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
-                const size_t head = (std::min)(size_t{1536}, ((seq_n - 12) / 64) * 64);
+                const size_t head = (std::min)(size_t{1024}, ((seq_n - 12) / 64) * 64);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -1378,7 +1378,7 @@ class LlamaSession final : public Session {
                     if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
                         return;
                 }
-                if (!head || size == 0 || size > (96ULL << 20))
+                if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
                     return;
                 // Release the previous allocation before reserving its replacement.
                 drop_prefix_snapshot();
