@@ -183,6 +183,10 @@ class LlamaSession final : public Session {
         return m_prefix_snapshots &&
                std::filesystem::path(m_model_path).filename() == "Dory2.0-4B-Q4_K_M.gguf";
     }
+    bool m_dory_landmarks = false;
+    static bool landmark(size_t n) {
+        return n == 1024 || n == 5632;
+    }
     bool bounded_prefix() const {
         if (dory_prefix())
             return true;
@@ -383,6 +387,8 @@ class LlamaSession final : public Session {
                                               is_hybrid, is_recurrent);
             m_can_shift = m_shift_mode != ContextShiftMode::None;
             m_needs_prefix_snapshot = m_prefix_snapshots && (is_hybrid || is_recurrent);
+            m_dory_landmarks = m_needs_prefix_snapshot && dory_prefix() &&
+                               read_local_int("dory-checkpoints.txt", 0) == 3;
             // Logged because it is a per-ARCH capability that decides whether a long
             // chat shifts (#169) or fail-fasts (#173), and docs used to state it from
             // assumption: imrope and SWA architectures cannot shift, and which is
@@ -773,13 +779,18 @@ class LlamaSession final : public Session {
                                                      ubatch))
                 : std::vector<size_t>{};
         // Preserve the original microbatch boundaries and always recompute logits.
-        // Partial state includes sliding-window cells, so keep just one bounded head.
+        // Keep one bounded head and optionally two fixed Dory checkpoints.
         if (bounded_prefix()) {
             capture_points.clear();
             if (dory_prefix()) {
                 // Leave the changing suffix outside the checkpoint.
                 if (full_prompt && m_needs_prefix_snapshot && ubatch > 0 && seq_n > 16) {
                     const size_t head = ((seq_n - 16) / ubatch) * ubatch;
+                    if (m_dory_landmarks) {
+                        for (size_t point : {size_t{1024}, size_t{5632}})
+                            if (point > kv_keep && point < head && point % ubatch == 0)
+                                capture_points.push_back(point);
+                    }
                     if (head > kv_keep)
                         capture_points.push_back(head);
                 }
@@ -1424,12 +1435,34 @@ class LlamaSession final : public Session {
                     if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
                         return;
                 }
-                if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
-                    return;
-                // Release the previous allocation before reserving its replacement.
-                drop_prefix_snapshot();
+                if (m_dory_landmarks) {
+                    constexpr size_t budget = 96u << 20;
+                    if (!size || size > budget || (!head && !landmark(n)))
+                        return;
+                    // A previous head on a landmark becomes a fixed checkpoint.
+                    // Discard other transient heads before allocating the next blob.
+                    for (auto& k : m_checkpoints)
+                        if (landmark(k.n))
+                            k.head = false;
+                    m_checkpoints.erase(
+                        std::remove_if(m_checkpoints.begin(), m_checkpoints.end(),
+                                       [](const PrefixCheckpoint& k) { return k.head; }),
+                        m_checkpoints.end());
+                    if (m_checkpoints.size() >= 3)
+                        return;
+                    size_t remaining = budget - size;
+                    for (const auto& k : m_checkpoints) {
+                        if (k.blob.size() > remaining)
+                            return;
+                        remaining -= k.blob.size();
+                    }
+                } else {
+                    if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
+                        return;
+                    drop_prefix_snapshot();
+                }
             }
-            if (!head) {
+            if (!head && !m_dory_landmarks) {
                 size_t held = 0;
                 for (const PrefixCheckpoint& k : m_checkpoints)
                     if (!k.head)
