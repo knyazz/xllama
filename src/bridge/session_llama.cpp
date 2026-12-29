@@ -795,7 +795,7 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
-                const size_t head = (std::min)(size_t{1024}, ((seq_n - 12) / 64) * 64);
+                const size_t head = ((seq_n - 12) / 64) * 64;
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -1457,7 +1457,9 @@ class LlamaSession final : public Session {
                         remaining -= k.blob.size();
                     }
                 } else {
-                    if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
+                    if (!head || size == 0 ||
+                        size >
+                            ((dory_prefix() ? 96ULL : (m_n_ctx == 4096 ? 640ULL : 320ULL)) << 20))
                         return;
                     drop_prefix_snapshot();
                 }
@@ -1942,12 +1944,12 @@ static bool inkling_file(const std::string& path) {
 static size_t inkling_cache_size(int ctx) {
     // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
     if (ctx == 4096)
-        return 2048;
+        return 1920;
     return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
 }
 static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx) {
     if (ctx == 4096)
-        return {1200 + inkling_cache_mib, 800, 128 + 96, 0};
+        return {1200 + inkling_cache_mib, 800, 128 + 640, 0};
     return {1200 + inkling_cache_mib, 400, 128 + 96, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {

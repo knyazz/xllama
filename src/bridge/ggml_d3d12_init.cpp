@@ -15,6 +15,7 @@
         #include "ggml_d3d12_dory24_decode_partial_dxil.h"
         #include "ggml_d3d12_flash_decode_dxil.h"
         #include "ggml_d3d12_flash_dory24_dxil.h"
+        #include "ggml_d3d12_flash_dory24_half_dxil.h"
         #include "ggml_d3d12_flash_mqa256_dxil.h"
         #include "ggml_d3d12_flash_mqa512_dxil.h"
         #include "ggml_d3d12_flash_mqa_global512_dxil.h"
@@ -141,11 +142,36 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     static_assert(mqa_keys * 512ull * sizeof(std::uint16_t) <= offsets[4] - offsets[3]);
     ComPtr<ID3D12Resource> scratch;
     unsigned char* mapped = nullptr;
-    ComPtr<ID3D12PipelineState> dory_partial, dory_merge, dory_pso, local_mqa, global_mqa, late_mqa,
-        partial, merge;
+    ComPtr<ID3D12PipelineState> dory_partial, dory_merge, dory_pso, half_pso, local_mqa, global_mqa,
+        late_mqa, partial, merge;
     bool dory_decode = false;
     UINT wide_keys = 0;
+
+    ComPtr<ID3D12Resource> kv[2];
+    unsigned char* kv_ptr[2]{};
+    static constexpr UINT64 mask_bytes = scratch_bytes - offsets[4];
     static_assert(mqa_keys == 2 * dory_keys);
+    static_assert(offsets[2] + mask_bytes <= scratch_bytes);
+    ~PrefillCommands() {
+        for (unsigned i = 0; i < 2; ++i)
+            if (kv_ptr[i])
+                kv[i]->Unmap(0, nullptr);
+        if (mapped)
+            scratch->Unmap(0, nullptr);
+    }
+    bool separate(unsigned slot) const {
+        return wide_keys == 24576 && (slot == 2 || slot == 3);
+    }
+    UINT64 offset(unsigned slot) const {
+        return wide_keys == 24576 && slot == 4 ? offsets[2] : offsets[slot];
+    }
+    unsigned char* cpu(unsigned slot) const {
+        return separate(slot) ? kv_ptr[slot - 2] : mapped + offset(slot);
+    }
+    D3D12_GPU_VIRTUAL_ADDRESS gpu_address(unsigned slot) const {
+        return separate(slot) ? kv[slot - 2]->GetGPUVirtualAddress()
+                              : scratch->GetGPUVirtualAddress() + offset(slot);
+    }
     unsigned dory_tokens = 0;
     int mqa_variant = 0;
     unsigned dory_calls = 0, decode_calls = 0;
@@ -190,11 +216,26 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
         hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
         scratch = d3d12c::create_buffer_props(
-            device.Get(), scratch_bytes, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "prefill", &err);
+            device.Get(), wide_keys == 24576 ? offsets[2] + mask_bytes : scratch_bytes, hp,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            "prefill", &err);
         void* ptr = nullptr;
         if (!scratch || FAILED(scratch->Map(0, nullptr, &ptr)))
             return false;
+        if (wide_keys == 24576) {
+            for (unsigned i = 0; i < 2; ++i) {
+                kv[i] = d3d12c::create_buffer_props(
+                    device.Get(), wide_keys * 8ull * 128 * sizeof(std::uint16_t), hp,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, i ? "prefill-V" : "prefill-K", &err);
+                void* p = nullptr;
+                if (!kv[i] || FAILED(kv[i]->Map(0, nullptr, &p))) {
+                    scratch->Unmap(0, nullptr);
+                    return false;
+                }
+                kv_ptr[i] = static_cast<unsigned char*>(p);
+            }
+        }
         mapped = static_cast<unsigned char*>(ptr);
         return true;
     }
@@ -282,6 +323,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         }
         auto* pipeline = pso.Get();
         const bool decode = n == 1;
+        const bool split = dory && wide_keys == mqa_keys && keys > dory_keys;
+        const bool halves = split && !decode;
         if (decode) {
             auto create = [&](ComPtr<ID3D12PipelineState>& target, D3D12_SHADER_BYTECODE code) {
                 if (target)
@@ -312,16 +355,20 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                 pipeline = partial.Get();
             }
         } else if (dory) {
-            if (!dory_pso) {
+            auto& selected = halves ? half_pso : dory_pso;
+            if (!selected) {
                 D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
                 desc.pRootSignature = root.Get();
-                desc.CS = {kGgmlD3d12FlashDory24Dxil, kGgmlD3d12FlashDory24DxilSize};
-                if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&dory_pso)))) {
+                if (halves)
+                    desc.CS = {kGgmlD3d12FlashDory24HalfDxil, kGgmlD3d12FlashDory24HalfDxilSize};
+                else
+                    desc.CS = {kGgmlD3d12FlashDory24Dxil, kGgmlD3d12FlashDory24DxilSize};
+                if (FAILED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&selected)))) {
                     err = "dory-pipeline";
                     return false;
                 }
             }
-            pipeline = dory_pso.Get();
+            pipeline = selected.Get();
         } else if (mqa) {
             const bool late = d3d12_late_global(mqa_variant, dim, keys);
             if (late)
@@ -355,9 +402,10 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         }
         const auto started = Clock::now();
         auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes,
-                        UINT first = 0) {
-            auto* out = mapped + offsets[slot];
-            const auto* in = static_cast<const unsigned char*>(x->data) + first * x->nb[2];
+                        UINT first = 0, UINT row = 0) {
+            auto* out = cpu(slot);
+            const auto* in =
+                static_cast<const unsigned char*>(x->data) + first * x->nb[2] + row * x->nb[1];
             if ((heads == 1 || x->nb[2] == bytes) && x->nb[1] == heads * bytes) {
                 std::memcpy(out, in, rows * heads * bytes);
             } else if (x->nb[2] == bytes) {
@@ -378,21 +426,24 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const UINT padded = decode ? 1u : (n + 15u) & ~15u;
         for (UINT r = n; r < padded; ++r) {
             auto repeat = [&](UINT slot, UINT stride) {
-                auto* base = mapped + offsets[slot];
+                auto* base = cpu(slot);
                 std::memcpy(base + r * stride, base + (n - 1) * stride, stride);
             };
             repeat(1, stride);
             repeat(4, keys * 2);
         }
-        // Both Dory kernels switch to four KV heads above 16K. Preserve
-        // the 24-head Q/Y row stride and shift the UAV base for pass two.
-        const UINT passes = dory && keys > dory_keys ? 2u : 1u;
-        const UINT queries = heads / passes, staged = kv_heads / passes;
+        // Prefill splits heads so every query attends over all keys.
+        // Decode splits at a tile boundary and performs one global softmax merge.
+        const UINT passes = split ? 2u : 1u;
+        const UINT queries = halves ? 12u : heads, staged = halves ? 4u : kv_heads;
         auto begin = started;
         Clock::duration packing{}, submitting{};
         for (UINT pass = 0; pass < passes; ++pass) {
-            pack(2, k, keys, staged, dim * 2, pass * staged);
-            pack(3, v, keys, staged, dim * 2, pass * staged);
+            const UINT row = decode ? pass * dory_keys : 0;
+            const UINT count = decode && split ? (pass ? keys - row : dory_keys) : keys;
+            const UINT first = halves ? pass * staged : 0;
+            pack(2, k, count, staged, dim * 2, first, row);
+            pack(3, v, count, staged, dim * 2, first, row);
             const auto packed = Clock::now();
             packing += packed - begin;
             if (!reset_list(pipeline, err))
@@ -400,21 +451,31 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             cl->SetComputeRootSignature(root.Get());
             cl->SetComputeRoot32BitConstant(0, keys, 0);
             cl->SetComputeRoot32BitConstants(0, 1, dst->op_params, 1);
-            for (UINT i = 0; i < 5; ++i)
-                cl->SetComputeRootUnorderedAccessView(
-                    2 + i, scratch->GetGPUVirtualAddress() + offsets[i] +
-                               (i < 2 ? pass * queries * dim * sizeof(float) : 0));
+            for (UINT i = 0; i < 5; ++i) {
+                UINT64 delta = 0;
+                if (halves && i < 2)
+                    delta = pass * queries * dim * sizeof(float);
+                if (row && i == 4)
+                    delta = row * sizeof(std::uint16_t);
+                if (row && i == 0)
+                    delta = (row / 64) * 24 * 130 * sizeof(float);
+                cl->SetComputeRootUnorderedAccessView(2 + i, gpu_address(i) + delta);
+            }
             if (decode) {
                 // The first 4096 floats hold the final result. Even 512 tiles
                 // of 8 x 514 floats fit in the remaining space before Q.
                 static_assert((4096 + (mqa_keys / 64) * 8 * 514) * sizeof(float) <= offsets[1]);
-                cl->Dispatch(queries, keys / 64, 1);
+                cl->Dispatch(queries, count / 64, 1);
                 D3D12_RESOURCE_BARRIER barrier{};
                 barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
                 barrier.UAV.pResource = scratch.Get();
                 cl->ResourceBarrier(1, &barrier);
-                cl->SetPipelineState(dory ? dory_merge.Get() : merge.Get());
-                cl->Dispatch(queries, dory ? 1u : 4u, 1);
+                if (pass + 1 == passes) {
+                    if (row)
+                        cl->SetComputeRootUnorderedAccessView(2, gpu_address(0));
+                    cl->SetPipelineState(dory ? dory_merge.Get() : merge.Get());
+                    cl->Dispatch(queries, dory ? 1u : 4u, 1);
+                }
             } else {
                 cl->Dispatch(queries, padded / 16, 1);
             }
@@ -954,8 +1015,7 @@ bool ggml_d3d12_retire_idle_prefill() {
     auto& state = cache.state;
     if (!state || state->disabled || state->pending() || !state->mapped)
         return false;
-    state->scratch->Unmap(0, nullptr);
-    state->mapped = nullptr;
+
     state.reset();
     return true;
 }
