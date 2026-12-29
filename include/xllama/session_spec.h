@@ -17,7 +17,7 @@ namespace xllama {
 
 inline constexpr bool dory_gpu_context(int tokens) {
     return tokens == 2048 || tokens == 4096 || tokens == 8192 || tokens == 12288 ||
-           tokens == 16384 || tokens == 32768;
+           tokens == 16384 || tokens == 24576 || tokens == 32768;
 }
 
 // The catalogue fields that decide how a model is loaded.

@@ -71,10 +71,16 @@ void Partial(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
     }
     for (uint d = t; d < 64; d += 64) {
         float2 value = 0;
+        // Issue four independent value loads, preserving accumulation order.
         [loop]
-        for (uint r = 0; r < 64; ++r)
-            if (scores[r] != 0)
-                value += scores[r] * halves(V.Load(((group.y * 64 + r) * 8 + group.x / 3) * 256 + d * 4));
+        for (uint r = 0; r < 64; r += 4) {
+            uint at = ((group.y * 64 + r) * 8 + group.x / 3) * 256 + d * 4;
+            uint4 v = uint4(V.Load(at), V.Load(at + 2048), V.Load(at + 4096), V.Load(at + 6144));
+            [unroll]
+            for (uint j = 0; j < 4; ++j)
+                if (scores[r+j] != 0)
+                    value += scores[r+j] * halves(v[j]);
+        }
         Y[start+2+d*2] = value.x;
         Y[start+3+d*2] = value.y;
     }

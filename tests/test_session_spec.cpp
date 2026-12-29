@@ -348,7 +348,7 @@ TEST_CASE("Dory GPU context profiles preserve the batch and invalidate a smaller
         return resolve_session_params("dory2-q4km", entry, "models", -1);
     };
     const auto baseline = load(8192);
-    for (int n : {2048, 4096, 8192, 12288, 16384, 32768}) {
+    for (int n : {2048, 4096, 8192, 12288, 16384, 24576, 32768}) {
         const auto session = load(n);
         CHECK(session.n_ctx == n);
         CHECK(session.n_gpu_layers == 77);
