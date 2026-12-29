@@ -360,3 +360,16 @@ TEST_CASE("Dory GPU context profiles preserve the batch and invalidate a smaller
         CHECK(load(n).n_ctx == 2048);
     }
 }
+
+TEST_CASE("Inkling 4K is opt-in and does not reuse a 2K session") {
+    CatalogueLoad entry;
+    entry.found = entry.gguf = true;
+    const auto load = [&](int n) {
+        entry.n_ctx = n;
+        return resolve_session_params("inkling2-mini-iq1s", entry, "models", -1);
+    };
+    CHECK(load(4096).n_ctx == 4096);
+    CHECK(load(4096).n_gpu_layers == 0);
+    CHECK_FALSE(same_load(load(2048), load(4096)));
+    CHECK(load(8192).n_ctx == 2048);
+}

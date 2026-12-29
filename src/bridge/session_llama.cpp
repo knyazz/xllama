@@ -1939,10 +1939,15 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
 static bool inkling_file(const std::string& path) {
     return std::filesystem::path(path).filename() == "Inkling-2-Mini-UD-IQ1_S.gguf";
 }
-static size_t inkling_cache_size() {
+static size_t inkling_cache_size(int ctx) {
+    // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
+    if (ctx == 4096)
+        return 2048;
     return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
 }
-static SessionMemory inkling_memory(size_t inkling_cache_mib) {
+static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx) {
+    if (ctx == 4096)
+        return {1200 + inkling_cache_mib, 800, 128 + 96, 0};
     return {1200 + inkling_cache_mib, 400, 128 + 96, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
@@ -1951,7 +1956,7 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
         return std::nullopt;
     install_llama_log();
     if (inkling_file(plan->path))
-        return inkling_memory(inkling_cache_size());
+        return inkling_memory(inkling_cache_size(plan->n_ctx), plan->n_ctx);
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -1969,11 +1974,11 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
-    const size_t inkling_cache_mib = streamed ? inkling_cache_size() : 0;
-    if (streamed &&
-        (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 || n_ctx != 2048 ||
-         sp.n_batch != 512 || sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() ||
-         sp.prompt_lookup || sp.resident_flash_kv || app_memory_limit_mb() < 5000)) {
+    const size_t inkling_cache_mib = streamed ? inkling_cache_size(n_ctx) : 0;
+    if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
+                     (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
+                     sp.kv_q8 || sp.rerank || !sp.lora_path.empty() || sp.prompt_lookup ||
+                     sp.resident_flash_kv || app_memory_limit_mb() < 5000)) {
         if (err)
             *err = "Inkling requires Game mode and the fixed CPU chat profile";
         return nullptr;
@@ -1993,8 +1998,9 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // context this session will create, against the app's memory limit and
     // the GPU budget.
     {
-        auto need = streamed ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib))
-                             : estimate_session_memory(abs_path, mparams, chat_cparams);
+        auto need = streamed
+                        ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib, n_ctx))
+                        : estimate_session_memory(abs_path, mparams, chat_cparams);
         if (resident_requested) {
             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
                                                    app_memory_limit_mb(), gpu_mem_info(), 0);

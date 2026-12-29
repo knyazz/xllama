@@ -80,7 +80,7 @@ inline SessionParams resolve_session_params(const std::string& model, const Cata
     }
     if (sp.model_path == "inkling2-mini-iq1s") {
         sp.n_threads = 5;
-        sp.n_ctx = 2048;
+        sp.n_ctx = c.n_ctx == 4096 ? 4096 : 2048;
         sp.n_batch = 512;
         sp.n_ubatch = 64;
         sp.n_gpu_layers = 0;

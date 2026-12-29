@@ -29,6 +29,8 @@ uint partial_offset(uint head, uint tile) {
 
 [numthreads(64, 1, 1)]
 void Partial(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
+    uint kvHeads = keys > 16384 ? 4 : 8;
+    uint pitch = kvHeads * 256;
     uint row = group.y * 64 + t;
     uint start = partial_offset(group.x, group.y);
     for (uint j = t; j < 128; j += 64)
@@ -40,7 +42,7 @@ void Partial(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
         float2 acc = 0;
         [loop]
         for (uint i = 0; i < 64; i += 4) {
-            uint4 packed = K.Load4((row * 8 + group.x / 3) * 256 + i * 4);
+            uint4 packed = K.Load4((row * kvHeads + group.x / 3) * 256 + i * 4);
             [unroll]
             for (uint j = 0; j < 4; ++j) {
                 uint d = 2 * (i + j);
@@ -74,8 +76,8 @@ void Partial(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
         // Issue four independent value loads, preserving accumulation order.
         [loop]
         for (uint r = 0; r < 64; r += 4) {
-            uint at = ((group.y * 64 + r) * 8 + group.x / 3) * 256 + d * 4;
-            uint4 v = uint4(V.Load(at), V.Load(at + 2048), V.Load(at + 4096), V.Load(at + 6144));
+            uint at = ((group.y * 64 + r) * kvHeads + group.x / 3) * 256 + d * 4;
+            uint4 v = uint4(V.Load(at), V.Load(at + pitch), V.Load(at + 2 * pitch), V.Load(at + 3 * pitch));
             [unroll]
             for (uint j = 0; j < 4; ++j)
                 if (scores[r+j] != 0)

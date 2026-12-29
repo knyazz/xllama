@@ -144,33 +144,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     ComPtr<ID3D12PipelineState> dory_partial, dory_merge, dory_pso, local_mqa, global_mqa, late_mqa,
         partial, merge;
     bool dory_decode = false;
-    // Keep Y, Q and mask together. Wide K and V each get a separate resource.
     UINT wide_keys = 0;
-    ComPtr<ID3D12Resource> kv[2];
-    unsigned char* kv_ptr[2]{};
-    static constexpr UINT64 mask_bytes = scratch_bytes - offsets[4];
     static_assert(mqa_keys == 2 * dory_keys);
-    static_assert(offsets[2] + mask_bytes <= scratch_bytes);
-    ~PrefillCommands() {
-        for (unsigned i = 0; i < 2; ++i)
-            if (kv_ptr[i])
-                kv[i]->Unmap(0, nullptr);
-        if (mapped)
-            scratch->Unmap(0, nullptr);
-    }
-    bool separate(unsigned slot) const {
-        return wide_keys && (slot == 2 || slot == 3);
-    }
-    UINT64 offset(unsigned slot) const {
-        return wide_keys && slot == 4 ? offsets[2] : offsets[slot];
-    }
-    unsigned char* cpu(unsigned slot) const {
-        return separate(slot) ? kv_ptr[slot - 2] : mapped + offset(slot);
-    }
-    D3D12_GPU_VIRTUAL_ADDRESS gpu_address(unsigned slot) const {
-        return separate(slot) ? kv[slot - 2]->GetGPUVirtualAddress()
-                              : scratch->GetGPUVirtualAddress() + offset(slot);
-    }
     unsigned dory_tokens = 0;
     int mqa_variant = 0;
     unsigned dory_calls = 0, decode_calls = 0;
@@ -215,26 +190,11 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
         hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
         scratch = d3d12c::create_buffer_props(
-            device.Get(), wide_keys ? offsets[2] + mask_bytes : scratch_bytes, hp,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            "prefill", &err);
+            device.Get(), scratch_bytes, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "prefill", &err);
         void* ptr = nullptr;
         if (!scratch || FAILED(scratch->Map(0, nullptr, &ptr)))
             return false;
-        if (wide_keys) {
-            for (unsigned i = 0; i < 2; ++i) {
-                kv[i] = d3d12c::create_buffer_props(
-                    device.Get(), wide_keys * 8ull * 128 * sizeof(std::uint16_t), hp,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, i ? "prefill-V" : "prefill-K", &err);
-                void* p = nullptr;
-                if (!kv[i] || FAILED(kv[i]->Map(0, nullptr, &p))) {
-                    scratch->Unmap(0, nullptr);
-                    return false;
-                }
-                kv_ptr[i] = static_cast<unsigned char*>(p);
-            }
-        }
         mapped = static_cast<unsigned char*>(ptr);
         return true;
     }
@@ -394,11 +354,15 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             pipeline = target.Get();
         }
         const auto started = Clock::now();
-        auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
-            auto* out = cpu(slot);
-            const auto* in = static_cast<const unsigned char*>(x->data);
+        auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes,
+                        UINT first = 0) {
+            auto* out = mapped + offsets[slot];
+            const auto* in = static_cast<const unsigned char*>(x->data) + first * x->nb[2];
             if ((heads == 1 || x->nb[2] == bytes) && x->nb[1] == heads * bytes) {
                 std::memcpy(out, in, rows * heads * bytes);
+            } else if (x->nb[2] == bytes) {
+                for (UINT r = 0; r < rows; ++r)
+                    std::memcpy(out + r * heads * bytes, in + r * x->nb[1], heads * bytes);
             } else {
                 for (UINT r = 0; r < rows; ++r)
                     for (UINT h = 0; h < heads; ++h)
@@ -407,45 +371,60 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             }
         };
         pack(1, q, n, heads, dim * 4);
-        pack(2, k, keys, kv_heads, dim * 2);
-        pack(3, v, keys, kv_heads, dim * 2);
+
         pack(4, mask, n, 1, keys * 2);
         // Repeat a valid query and its mask to fill the final shader group.
         // Padded rows never leave scratch and do not enter the KV cache.
         const UINT padded = decode ? 1u : (n + 15u) & ~15u;
         for (UINT r = n; r < padded; ++r) {
             auto repeat = [&](UINT slot, UINT stride) {
-                auto* base = cpu(slot);
+                auto* base = mapped + offsets[slot];
                 std::memcpy(base + r * stride, base + (n - 1) * stride, stride);
             };
             repeat(1, stride);
             repeat(4, keys * 2);
         }
-        const auto packed = Clock::now();
-        if (!reset_list(pipeline, err))
-            return false;
-        cl->SetComputeRootSignature(root.Get());
-        cl->SetComputeRoot32BitConstant(0, keys, 0);
-        cl->SetComputeRoot32BitConstants(0, 1, dst->op_params, 1);
-        for (UINT i = 0; i < 5; ++i)
-            cl->SetComputeRootUnorderedAccessView(2 + i, gpu_address(i));
-        if (decode) {
-            // The first 4096 floats hold the final result. Even 512 tiles
-            // of 8 x 514 floats fit in the remaining space before Q.
-            static_assert((4096 + (mqa_keys / 64) * 8 * 514) * sizeof(float) <= offsets[1]);
-            cl->Dispatch(heads, keys / 64, 1);
-            D3D12_RESOURCE_BARRIER barrier{};
-            barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-            barrier.UAV.pResource = scratch.Get();
-            cl->ResourceBarrier(1, &barrier);
-            cl->SetPipelineState(dory ? dory_merge.Get() : merge.Get());
-            cl->Dispatch(heads, dory ? 1u : 4u, 1);
-        } else {
-            cl->Dispatch(heads, padded / 16, 1);
+        // Both Dory kernels switch to four KV heads above 16K. Preserve
+        // the 24-head Q/Y row stride and shift the UAV base for pass two.
+        const UINT passes = dory && keys > dory_keys ? 2u : 1u;
+        const UINT queries = heads / passes, staged = kv_heads / passes;
+        auto begin = started;
+        Clock::duration packing{}, submitting{};
+        for (UINT pass = 0; pass < passes; ++pass) {
+            pack(2, k, keys, staged, dim * 2, pass * staged);
+            pack(3, v, keys, staged, dim * 2, pass * staged);
+            const auto packed = Clock::now();
+            packing += packed - begin;
+            if (!reset_list(pipeline, err))
+                return false;
+            cl->SetComputeRootSignature(root.Get());
+            cl->SetComputeRoot32BitConstant(0, keys, 0);
+            cl->SetComputeRoot32BitConstants(0, 1, dst->op_params, 1);
+            for (UINT i = 0; i < 5; ++i)
+                cl->SetComputeRootUnorderedAccessView(
+                    2 + i, scratch->GetGPUVirtualAddress() + offsets[i] +
+                               (i < 2 ? pass * queries * dim * sizeof(float) : 0));
+            if (decode) {
+                // The first 4096 floats hold the final result. Even 512 tiles
+                // of 8 x 514 floats fit in the remaining space before Q.
+                static_assert((4096 + (mqa_keys / 64) * 8 * 514) * sizeof(float) <= offsets[1]);
+                cl->Dispatch(queries, keys / 64, 1);
+                D3D12_RESOURCE_BARRIER barrier{};
+                barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+                barrier.UAV.pResource = scratch.Get();
+                cl->ResourceBarrier(1, &barrier);
+                cl->SetPipelineState(dory ? dory_merge.Get() : merge.Get());
+                cl->Dispatch(queries, dory ? 1u : 4u, 1);
+            } else {
+                cl->Dispatch(queries, padded / 16, 1);
+            }
+            if (!close_list(err) || !execute(err))
+                return false;
+            // execute waits for the fence before CPU reuse of K, V and partials.
+            begin = Clock::now();
+            submitting += begin - packed;
         }
-        if (!close_list(err) || !execute(err))
-            return false;
-        const auto completed = Clock::now();
+        const auto completed = begin;
         const auto* output = reinterpret_cast<const float*>(mapped);
         auto* cpu = static_cast<float*>(dst->data);
         const UINT count = n * heads * dim;
@@ -464,8 +443,8 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         } else {
             std::memcpy(cpu, output, n * stride);
         }
-        pack_time += packed - started;
-        submit_time += completed - packed;
+        pack_time += packing;
+        submit_time += submitting;
         output_time += Clock::now() - completed;
         auto ms = [](Clock::duration elapsed) {
             return std::to_string(std::chrono::duration<double, std::milli>(elapsed).count());
@@ -485,6 +464,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                             : 36) ==
                 0)
             log_output("[xllama] gqa_gpu: calls=" + std::to_string(calls) +
+                       " kv_passes=" + std::to_string(passes) +
                        " dory24=" + std::to_string(dory_calls) + " rows=" + std::to_string(n) +
                        " keys=" + std::to_string(keys) + " compare=" + std::to_string(compare) +
                        " max_abs=" + std::to_string(worst) + " pack_ms=" + ms(pack_time) +
@@ -974,7 +954,8 @@ bool ggml_d3d12_retire_idle_prefill() {
     auto& state = cache.state;
     if (!state || state->disabled || state->pending() || !state->mapped)
         return false;
-
+    state->scratch->Unmap(0, nullptr);
+    state->mapped = nullptr;
     state.reset();
     return true;
 }

@@ -44,7 +44,7 @@ void CSMain(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
     for (uint base = 0; base < keys; base += 64) {
         [unroll] for (uint r = 0; r < 16; ++r) {
             uint row = r * 4 + stripe;
-            uint address = ((base + row) * 8 + head / 3) * 256 + col * 8;
+            uint address = ((base + row) * (keys > 16384 ? 4 : 8) + head / 3) * 256 + col * 8;
             tile[row * 33 + col] = K.Load2(address);
         }
         GroupMemoryBarrierWithGroupSync();
@@ -91,7 +91,7 @@ void CSMain(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
         partial[t] = localMax;
         [unroll] for (uint r = 0; r < 16; ++r) {
             uint row = r * 4 + stripe;
-            uint address = ((base + row) * 8 + head / 3) * 256 + col * 8;
+            uint address = ((base + row) * (keys > 16384 ? 4 : 8) + head / 3) * 256 + col * 8;
             tile[row * 33 + col] = V.Load2(address);
         }
         GroupMemoryBarrierWithGroupSync();
