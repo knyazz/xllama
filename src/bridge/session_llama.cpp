@@ -38,8 +38,12 @@
 // ---------------------------------------------------------------------------
 #ifdef XLLAMA_USE_LLAMA
 
+    #include "ggml-alloc.h"
     #include "ggml-cpu.h"
+    #include "gguf.h"
     #include "llama.h"
+    #include <cmath>
+    #include <fstream>
     #ifdef XLLAMA_MOE_STREAMING
         #include "xllama/moe_expert_stream.h"
     #endif
@@ -1457,9 +1461,7 @@ class LlamaSession final : public Session {
                         remaining -= k.blob.size();
                     }
                 } else {
-                    if (!head || size == 0 ||
-                        size >
-                            ((dory_prefix() ? 96ULL : (m_n_ctx == 4096 ? 640ULL : 320ULL)) << 20))
+                    if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
                         return;
                     drop_prefix_snapshot();
                 }
@@ -1938,19 +1940,122 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
 }
 
 // Conservative charges for the one verified GGUF and fixed context only.
+// Isolated replay. No graph, weight or output is shared with the live session.
+static void inkling_projection_probe(const std::string& path) {
+    using Clock = std::chrono::steady_clock;
+    auto elapsed = [](Clock::time_point start) {
+        return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+    };
+    constexpr int width = 2304, height = 1024;
+    constexpr auto name = "blk.0.attn_k.weight";
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
+        gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
+    if (!meta)
+        throw std::runtime_error("GGUF metadata");
+    const auto id = gguf_find_tensor(meta.get(), name);
+    if (id < 0 || gguf_get_tensor_type(meta.get(), id) != GGML_TYPE_Q8_0 ||
+        gguf_get_tensor_ne(meta.get(), id)[0] != width ||
+        gguf_get_tensor_ne(meta.get(), id)[1] != height ||
+        gguf_get_tensor_size(meta.get(), id) != ggml_row_size(GGML_TYPE_Q8_0, width) * height)
+        throw std::runtime_error("projection layout");
+    std::vector<char> data(gguf_get_tensor_size(meta.get(), id));
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+    file.seekg(gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), id));
+    if (!file.read(data.data(), data.size()))
+        throw std::runtime_error("projection read");
+    meta.reset();
+    if (!ggml_d3d12_register())
+        throw std::runtime_error("D3D12 registration");
+    for (int rows : {1, 64}) {
+        std::vector<float> input(width * rows), ref(height * rows), out(height * rows);
+        for (size_t i = 0; i < input.size(); ++i)
+            input[i] = float(int((i * 7919 + i / 13) % 1021) - 510) / 512.f;
+        for (bool gpu : {false, true}) {
+            std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(
+                gpu ? ggml_backend_init_by_name("D3D12", nullptr) : ggml_backend_cpu_init(),
+                ggml_backend_free);
+            auto* b = backend.get();
+            if (!b)
+                throw std::runtime_error("backend");
+            if (!gpu)
+                ggml_backend_cpu_set_n_threads(b, 6);
+            using Context = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+            using Buffer =
+                std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+            Context wc(ggml_init({8 * ggml_tensor_overhead(), nullptr, true}), ggml_free);
+            Context ac(
+                ggml_init({8 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true}),
+                ggml_free);
+            if (!wc || !ac)
+                throw std::runtime_error("graph metadata");
+            auto* w = ggml_new_tensor_2d(wc.get(), GGML_TYPE_Q8_0, width, height);
+            ggml_set_name(w, name);
+            auto* host = ggml_backend_get_default_buffer_type(b);
+            auto* wt = gpu ? ggml_d3d12_weights_buft() : host;
+            if (!wt || !host)
+                throw std::runtime_error("buffer type");
+            Buffer weights(ggml_backend_alloc_ctx_tensors_from_buft(wc.get(), wt),
+                           ggml_backend_buffer_free);
+            if (!weights)
+                throw std::runtime_error("weight allocation");
+            ggml_backend_buffer_set_usage(weights.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+            const auto start = Clock::now();
+            ggml_backend_tensor_set(w, data.data(), 0, data.size());
+            ggml_backend_synchronize(b);
+            const double upload = elapsed(start);
+            auto* x = ggml_new_tensor_2d(ac.get(), GGML_TYPE_F32, width, rows);
+            auto* y = ggml_mul_mat(ac.get(), w, x);
+            auto* graph = ggml_new_graph(ac.get());
+            ggml_build_forward_expand(graph, y);
+            Buffer acts(ggml_backend_alloc_ctx_tensors_from_buft(ac.get(), host),
+                        ggml_backend_buffer_free);
+            if (!acts || !ggml_backend_supports_op(b, y))
+                throw std::runtime_error("unsupported graph");
+            std::array<double, 21> times{};
+            for (int i = -2; i < 21; ++i) {
+                input[0] = float(i) / 32.f;
+                const auto t = Clock::now();
+                ggml_backend_tensor_set(x, input.data(), 0, input.size() * sizeof(float));
+                if (ggml_backend_graph_compute(b, graph) != GGML_STATUS_SUCCESS)
+                    throw std::runtime_error("compute");
+                ggml_backend_tensor_get(y, out.data(), 0, out.size() * sizeof(float));
+                if (i >= 0)
+                    times[i] = elapsed(t);
+            }
+            std::sort(times.begin(), times.end());
+            if (!gpu)
+                ref = out;
+            double diff = 0, norm = 0;
+            for (size_t j = 0; j < out.size(); ++j) {
+                const double delta = double(out[j]) - ref[j];
+                diff += delta * delta;
+                norm += double(ref[j]) * ref[j];
+            }
+            if (!(norm > 0) || !std::isfinite(diff))
+                throw std::runtime_error("invalid output");
+            log_output("[xllama] inkling projection rows=" + std::to_string(rows) +
+                       " gpu=" + std::to_string(gpu) +
+                       " bytes=" + std::to_string(ggml_backend_buffer_get_size(weights.get())) +
+                       " upload_us=" + std::to_string(upload) +
+                       " median_us=" + std::to_string(times[10]) +
+                       " rel_l2_ppm=" + std::to_string(1.e6 * std::sqrt(diff / norm)) + "\n");
+        }
+    }
+}
+
 static bool inkling_file(const std::string& path) {
     return std::filesystem::path(path).filename() == "Inkling-2-Mini-UD-IQ1_S.gguf";
 }
 static size_t inkling_cache_size(int ctx) {
     // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
     if (ctx == 4096)
-        return 1920;
+        return 2048;
     return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
 }
 static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx) {
     if (ctx == 4096)
-        return {1200 + inkling_cache_mib, 800, 128 + 640, 0};
-    return {1200 + inkling_cache_mib, 400, 128 + 96, 0};
+        return {1200 + inkling_cache_mib, 800, 128 + 192, 0};
+    return {1200 + inkling_cache_mib, 400, 128 + 192, 0};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
@@ -2048,6 +2153,14 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         try {
             if (std::filesystem::file_size(abs_path) != 7764293056ull)
                 throw std::runtime_error("Inkling file size mismatch");
+            if (read_local_int("inkling-projection.txt", 0) == 1) {
+                try {
+                    inkling_projection_probe(abs_path);
+                } catch (const std::exception& e) {
+                    log_output(std::string("[xllama] inkling projection failed ") + e.what() +
+                               "\n");
+                }
+            }
             char cache_msg[96];
             std::snprintf(cache_msg, sizeof(cache_msg), "[xllama] inkling cache: %zu MiB\n",
                           inkling_cache_mib);
