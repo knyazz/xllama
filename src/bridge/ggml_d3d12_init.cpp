@@ -144,6 +144,12 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
     ComPtr<ID3D12PipelineState> dory_partial, dory_merge, dory_pso, local_mqa, global_mqa, late_mqa,
         partial, merge;
     bool dory_decode = false;
+    bool wide_dory = false;
+    // Expand K and V together. The mask follows V in both layouts.
+    UINT64 slot_offset(unsigned slot) const {
+        return offsets[slot] + (wide_dory && slot > 2 ? (slot - 2) * dory_kv_bytes : 0);
+    }
+    static_assert(mqa_keys == 2 * dory_keys);
     unsigned dory_tokens = 0;
     int mqa_variant = 0;
     unsigned dory_calls = 0, decode_calls = 0;
@@ -165,6 +171,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             err = "budget";
             return false;
         }
+        wide_dory = ::xllama::read_local_int("dory-wide.txt", 0) == 1;
         dory_decode = ::xllama::read_local_int("dory-decode.txt", 0) == 1;
         mqa_variant = g.options.gemma_mqa_variant;
         device = g.device;
@@ -186,8 +193,9 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         hp.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_BACK;
         hp.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
         scratch = d3d12c::create_buffer_props(
-            device.Get(), scratch_bytes, hp, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "prefill", &err);
+            device.Get(), scratch_bytes + (wide_dory ? 2 * dory_kv_bytes : 0), hp,
+            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            "prefill", &err);
         void* ptr = nullptr;
         if (!scratch || FAILED(scratch->Map(0, nullptr, &ptr)))
             return false;
@@ -268,7 +276,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
             !mask || mask->type != GGML_TYPE_F16 || mask->nb[0] != 2 || mask->ne[0] < keys ||
             mask->ne[1] < n || !keys ||
             keys > (mqa    ? mqa_keys
-                    : dory ? dory_keys
+                    : dory ? (wide_dory ? mqa_keys : dory_keys)
                            : 12288u) ||
             keys % 64 || !n || (n == 1 && dim != 512 && !(dory && dory_decode)) || n > 512 ||
             !ggml_is_contiguous(dst) || ggml_nbytes(dst) != n * stride || q->nb[0] != 4 ||
@@ -288,8 +296,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
                 return SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&target)));
             };
             if (dory) {
-                static_assert((4096ull + (dory_keys / 64) * 24 * 130) * sizeof(float) <=
-                              offsets[1]);
+                static_assert((4096ull + (mqa_keys / 64) * 24 * 130) * sizeof(float) <= offsets[1]);
                 if (!create(dory_partial, {kGgmlD3d12Dory24DecodePartialDxil,
                                            kGgmlD3d12Dory24DecodePartialDxilSize}) ||
                     !create(dory_merge, {kGgmlD3d12Dory24DecodeMergeDxil,
@@ -352,7 +359,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         }
         const auto started = Clock::now();
         auto pack = [&](unsigned slot, const ggml_tensor* x, UINT rows, UINT heads, UINT bytes) {
-            auto* out = mapped + offsets[slot];
+            auto* out = mapped + slot_offset(slot);
             const auto* in = static_cast<const unsigned char*>(x->data);
             if ((heads == 1 || x->nb[2] == bytes) && x->nb[1] == heads * bytes) {
                 std::memcpy(out, in, rows * heads * bytes);
@@ -372,7 +379,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         const UINT padded = decode ? 1u : (n + 15u) & ~15u;
         for (UINT r = n; r < padded; ++r) {
             auto repeat = [&](UINT slot, UINT stride) {
-                auto* base = mapped + offsets[slot];
+                auto* base = mapped + slot_offset(slot);
                 std::memcpy(base + r * stride, base + (n - 1) * stride, stride);
             };
             repeat(1, stride);
@@ -386,7 +393,7 @@ struct PrefillCommands final : d3d12c::ProbeCommands {
         cl->SetComputeRoot32BitConstants(0, 1, dst->op_params, 1);
         for (UINT i = 0; i < 5; ++i)
             cl->SetComputeRootUnorderedAccessView(2 + i,
-                                                  scratch->GetGPUVirtualAddress() + offsets[i]);
+                                                  scratch->GetGPUVirtualAddress() + slot_offset(i));
         if (decode) {
             // The first 4096 floats hold the final result. Even 512 tiles
             // of 8 x 514 floats fit in the remaining space before Q.

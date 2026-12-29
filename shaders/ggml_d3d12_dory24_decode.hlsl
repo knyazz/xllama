@@ -39,8 +39,13 @@ void Partial(uint3 group : SV_GroupID, uint t : SV_GroupIndex) {
     if (isfinite(bias)) {
         float2 acc = 0;
         [loop]
-        for (uint i = 0; i < 64; ++i) {
-            acc += halves(K.Load((row * 8 + group.x / 3) * 256 + i * 4)) * float2(query[2*i], query[2*i+1]);
+        for (uint i = 0; i < 64; i += 4) {
+            uint4 packed = K.Load4((row * 8 + group.x / 3) * 256 + i * 4);
+            [unroll]
+            for (uint j = 0; j < 4; ++j) {
+                uint d = 2 * (i + j);
+                acc += halves(packed[j]) * float2(query[d], query[d + 1]);
+            }
         }
         score = (acc.x + acc.y) * scale + bias;
     }
