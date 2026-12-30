@@ -1888,3 +1888,18 @@ TEST_CASE("Gemma special projections are isolated by type, extent and pipeline")
         CHECK_FALSE(d3d12_gemma_mm_supported(d, true, true));
     }
 }
+
+TEST_CASE("D3D12 projection scheduling restores the caller policy") {
+    using Scope = xllama::D3d12ProjectionScope;
+    CHECK_FALSE(Scope::projection_only());
+    {
+        Scope projection(true);
+        CHECK(Scope::projection_only());
+        {
+            Scope ordinary(false);
+            CHECK_FALSE(Scope::projection_only());
+        }
+        CHECK(Scope::projection_only());
+    }
+    CHECK_FALSE(Scope::projection_only());
+}

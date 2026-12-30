@@ -139,6 +139,7 @@ class LlamaSession final : public Session {
     #endif
     // A tensor override can use D3D12 without placing a whole layer there.
     std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
+    int m_live_projections = 0;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
     float m_lora_scale = 1.0f;
@@ -286,6 +287,7 @@ class LlamaSession final : public Session {
     // points (#170b needs a context before the first turn). Returns false and
     // sets *err on failure; m_ctx stays null.
     bool ensure_ctx(std::string* err, bool for_embedding = false) {
+        D3d12ProjectionScope projection_scope(m_projection != nullptr);
         if ((m_gpu_layers > 0 || m_projection) && !ggml_d3d12_register()) {
             if (err)
                 *err = "D3D12 backend disabled after a failed submission; load the model "
@@ -378,12 +380,16 @@ class LlamaSession final : public Session {
             }
             if (m_projection) {
                 m_d3d12_weight_bytes = gguf_d3d12_weight_bytes(m_ctx.get());
-                log_output("[xllama] inkling live blk.0.attn_k.weight D3D12 bytes=" +
-                           std::to_string(m_d3d12_weight_bytes) + "\n");
-                if (!m_d3d12_weight_bytes) {
+                log_output(
+                    std::string(m_live_projections == 2
+                                    ? "[xllama] inkling live KV D3D12 bytes="
+                                    : "[xllama] inkling live blk.0.attn_k.weight D3D12 bytes=") +
+                    std::to_string(m_d3d12_weight_bytes) + "\n");
+                if (m_d3d12_weight_bytes !=
+                    ggml_row_size(GGML_TYPE_Q8_0, 2304) * 1024 * m_live_projections) {
                     m_ctx.reset();
                     if (err)
-                        *err = "Inkling K projection was not placed on D3D12";
+                        *err = "Unexpected Inkling projection bytes on D3D12";
                     return false;
                 }
             }
@@ -444,6 +450,7 @@ class LlamaSession final : public Session {
     }
 
     InferenceResult generate(const GenerateParams& gp) override try {
+        D3d12ProjectionScope projection_scope(m_projection != nullptr);
         InferenceResult res;
         const auto prefill_before = m_gqa_prefill ? ggml_cpu_gqa_prefill_count() : 0;
         const auto decode_before = m_gqa_decode ? ggml_cpu_gqa_decode_count() : 0;
@@ -853,14 +860,38 @@ class LlamaSession final : public Session {
                 finish();
             }
         } gdn_rows(seq_n > 64 && dory_prefix() && read_local_int("dory-gdn-rows.txt", 0) == 1);
-        struct PrefillClock {
+        bool profile_experts = false;
+    #ifdef XLLAMA_MOE_STREAMING
+        profile_experts = m_stream && read_local_int("inkling-clock.txt", 0) == 1;
+        MoeCacheCounters baseline{};
+        if (profile_experts)
+            baseline = m_stream->counters();
+        auto report_experts = [&](const char* phase) {
+            if (!profile_experts)
+                return;
+            const auto now = m_stream->counters();
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                     "[xllama] expert-cache phase=%s requests=%llu hits=%llu evictions=%llu "
+                     "bytes=%llu read_us=%llu\n",
+                     phase, (unsigned long long)(now.requests - baseline.requests),
+                     (unsigned long long)(now.hits - baseline.hits),
+                     (unsigned long long)(now.evictions - baseline.evictions),
+                     (unsigned long long)(now.logical_read_bytes - baseline.logical_read_bytes),
+                     (unsigned long long)((now.read_ns - baseline.read_ns) / 1000));
+            log_output(msg);
+            baseline = now;
+        };
+    #endif
+        struct CpuClock {
             std::array<int64_t, 2 * GGML_OP_COUNT> totals{};
             bool on;
-            explicit PrefillClock(bool enable) : on(enable) {
+            const char* phase;
+            CpuClock(bool enable, const char* label) : on(enable), phase(label) {
                 if (on)
                     ggml_cpu_xl_profile(totals.data());
             }
-            ~PrefillClock() {
+            ~CpuClock() {
                 if (on)
                     ggml_cpu_xl_profile(nullptr);
             }
@@ -872,14 +903,15 @@ class LlamaSession final : public Session {
                 for (int i = 0; i < GGML_OP_COUNT; i++)
                     if (totals[2 * i + 1]) {
                         char msg[160];
-                        snprintf(msg, sizeof(msg),
-                                 "[xllama] cpu-prefill op=%s us=%lld calls=%lld\n",
-                                 ggml_op_name(static_cast<enum ggml_op>(i)),
+                        snprintf(msg, sizeof(msg), "[xllama] cpu-%s op=%s us=%lld calls=%lld\n",
+                                 phase, ggml_op_name(static_cast<enum ggml_op>(i)),
                                  (long long)totals[2 * i], (long long)totals[2 * i + 1]);
                         log_output(msg);
                     }
             }
-        } cpu_clock(seq_n > 64 && dory_prefix() && read_local_int("dory-cpu-clock.txt", 0) == 1);
+        } cpu_clock(profile_experts || (seq_n > 64 && dory_prefix() &&
+                                        read_local_int("dory-cpu-clock.txt", 0) == 1),
+                    "prefill");
         const auto t_prefill0 = std::chrono::steady_clock::now();
         int n_prefilled = 0;
         bool captured_head = false;
@@ -937,6 +969,9 @@ class LlamaSession final : public Session {
         }
         res.d3d12_prefill = d3d12_meter.take("prefill");
         cpu_clock.finish();
+    #ifdef XLLAMA_MOE_STREAMING
+        report_experts("prefill");
+    #endif
         gdn_rows.finish();
         res.n_p_eval = n_prefilled;
         res.n_prompt = static_cast<int>(tokens.size());
@@ -1059,6 +1094,7 @@ class LlamaSession final : public Session {
             }
         };
         trace_inkling("decode-start");
+        CpuClock decode_clock(profile_experts, "decode");
         DecodeLoopResult dlr = decode_loop(dlp, res.output_text);
         trace_inkling("decode-end");
         res.d3d12_decode = d3d12_meter.take("decode");
@@ -1067,6 +1103,10 @@ class LlamaSession final : public Session {
         res.t_eval_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_decode0)
                 .count();
+        decode_clock.finish();
+    #ifdef XLLAMA_MOE_STREAMING
+        report_experts("decode");
+    #endif
         res.t_first_token_ms =
             dlr.first_token_ms > 0.0 ? res.t_p_eval_ms + dlr.first_token_ms : 0.0;
         // read res, not dlr, from here on
@@ -1937,9 +1977,9 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     return plan;
 }
 
-static auto inkling_projection_metadata(const std::string& path, int64_t& id) {
+static auto inkling_projection_metadata(const std::string& path, int64_t& id,
+                                        const char* name = "blk.0.attn_k.weight") {
     constexpr int width = 2304, height = 1024;
-    constexpr auto name = "blk.0.attn_k.weight";
     std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
         gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
     if (!meta)
@@ -2056,13 +2096,14 @@ static size_t inkling_cache_size(int ctx) {
         return 2048;
     return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
 }
-static bool inkling_live_k() {
-    return read_local_int("inkling-live-k.txt", 0) == 1;
+static int inkling_live_k() {
+    const int mode = read_local_int("inkling-live-k.txt", 0);
+    return mode == 1 || mode == 2 ? mode : 0;
 }
 
 // Charge the shared compute arena against both UMA budgets for the live probe.
-static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx, bool live) {
-    const size_t device = live ? 128 + 3 : 0;
+static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx, int live) {
+    const size_t device = live ? 128 + 3 * live : 0;
     if (ctx == 4096)
         return {1200 + inkling_cache_mib, 800, 128 + 192, device};
     return {1200 + inkling_cache_mib, 400, 128 + 192, device};
@@ -2091,7 +2132,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
-    const bool live_k = streamed && inkling_live_k();
+    const int live_k = streamed ? inkling_live_k() : 0;
     const size_t inkling_cache_mib = streamed ? inkling_cache_size(n_ctx) : 0;
     if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
                      (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
@@ -2190,6 +2231,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             if (live_k) {
                 int64_t id;
                 inkling_projection_metadata(abs_path, id);
+                if (live_k == 2)
+                    inkling_projection_metadata(abs_path, id, "blk.0.attn_v.weight");
                 auto* weights = ggml_d3d12_weights_buft();
                 if (!weights)
                     throw std::runtime_error("Inkling live K requires D3D12");
@@ -2202,7 +2245,9 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                 while (experts[count].pattern)
                     ++count;
                 projection = std::make_unique<llama_model_tensor_buft_override[]>(count + 2);
-                projection[0] = {"^blk\\.0\\.attn_k\\.weight$", weights};
+                projection[0] = {live_k == 2 ? "^blk\\.0\\.attn_[kv]\\.weight$"
+                                             : "^blk\\.0\\.attn_k\\.weight$",
+                                 weights};
                 std::copy_n(experts, count + 1, projection.get() + 1);
                 mparams.tensor_buft_overrides = projection.get();
                 mparams.devices = devices;
@@ -2258,6 +2303,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         }
         session->m_stream = std::move(stream);
         session->m_projection = std::move(projection);
+        session->m_live_projections = live_k;
     }
     #endif
     return session;

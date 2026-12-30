@@ -36,6 +36,26 @@
 
 namespace xllama {
 
+// ggml assigns graph nodes on the caller thread. Shared host buffers otherwise
+// let the scheduler migrate unrelated elementwise ops to a projection backend.
+class D3d12ProjectionScope {
+    inline static thread_local bool active = false;
+    bool previous = active;
+
+  public:
+    explicit D3d12ProjectionScope(bool enabled) {
+        active = enabled;
+    }
+    ~D3d12ProjectionScope() {
+        active = previous;
+    }
+    D3d12ProjectionScope(const D3d12ProjectionScope&) = delete;
+    D3d12ProjectionScope& operator=(const D3d12ProjectionScope&) = delete;
+    static bool projection_only() {
+        return active;
+    }
+};
+
 // Rows per thread group and threads per group of every mmv kernel
 // (shaders/ggml_d3d12_mmv_*.hlsl).
 inline constexpr int kD3d12MmvRows = 4;

@@ -174,7 +174,7 @@ bool dev_supports_op(ggml_backend_dev_t, const ggml_tensor* op) {
     }
     case GGML_OP_RMS_NORM:
     case GGML_OP_MUL:
-        return gpu().pipelines.pso_rms_norm &&
+        return !D3d12ProjectionScope::projection_only() && gpu().pipelines.pso_rms_norm &&
                d3d12_segment_elementwise_supported(op, &kWeightsBuft, &kHostBuft);
     case GGML_OP_FLASH_ATTN_EXT:
         return gpu().pipelines.pso_flash_decode && d3d12_flash_decode_supported(op, &kHostBuft);
