@@ -868,7 +868,7 @@ static void run_dory_test(std::string& body, int task) {
     }
     const std::string prompt =
         std::string("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n") +
-        (task == 3 ? ledger
+        (task == 3   ? ledger
          : task == 1 ? u8"Сколько будет 19 + 8? Верни только число."
                      : u8"Напиши на Python функцию clamp(x, lo, hi), которая ограничивает число "
                        u8"диапазоном. Приведи три проверки assert. Верни только код.") +

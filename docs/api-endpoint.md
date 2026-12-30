@@ -348,7 +348,8 @@ to branch on (`include/xllama/api_discovery.h`). The example is illustrative:
       "0007-lfm2-undeclared-tool-calls-in-auto",
       "0008-headless-attention-profile",
       "0009-lfm2-flash-projection-order",
-      "0010-cpu-gqa-prefill"
+      "0010-cpu-gqa-prefill",
+      "0011-inkling2-loop"
     ]
   }
 }
