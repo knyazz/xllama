@@ -210,10 +210,12 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
 }
 
 // Leave the changing question outside the one streamed-model snapshot.
-inline size_t inkling_prefix_head(size_t tokens, size_t ubatch) {
+// A wide prefill can end its snapshot segment with one half batch.
+inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false) {
     if ((ubatch != 64 && ubatch != 128) || tokens <= 12)
         return 0;
-    return ((tokens - 12) / ubatch) * ubatch;
+    const size_t step = half_tail && ubatch == 128 ? 64 : ubatch;
+    return ((tokens - 12) / step) * step;
 }
 
 } // namespace xllama

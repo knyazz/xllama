@@ -140,6 +140,7 @@ class LlamaSession final : public Session {
     // A tensor override can use D3D12 without placing a whole layer there.
     std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
     int m_live_projections = 0;
+    bool m_inkling_half_tail = false;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
     float m_lora_scale = 1.0f;
@@ -807,7 +808,7 @@ class LlamaSession final : public Session {
                        : prefix_checkpoint_positions(kv_keep, seq_n, kPrefixSnapshotTailSlack,
                                                      ubatch))
                 : std::vector<size_t>{};
-        // Preserve the original microbatch boundaries and always recompute logits.
+        // Always recompute logits. Inkling may opt into a partial batch before capture.
         // Keep one bounded head and optionally two fixed Dory checkpoints.
         if (bounded_prefix()) {
             capture_points.clear();
@@ -824,7 +825,7 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot) {
-                const size_t head = inkling_prefix_head(seq_n, ubatch);
+                const size_t head = inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -2301,6 +2302,10 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                 *err = e.what();
             return nullptr;
         }
+        session->m_inkling_half_tail =
+            inkling.ubatch == 128 && read_local_int("inkling-tail.txt", 0) == 1;
+        if (session->m_inkling_half_tail)
+            log_output("[xllama] inkling snapshot: step=64 ubatch=128\n");
         session->m_stream = std::move(stream);
         session->m_projection = std::move(projection);
         session->m_live_projections = live_k;

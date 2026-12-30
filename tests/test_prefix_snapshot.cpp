@@ -313,3 +313,19 @@ TEST_CASE("Inkling snapshots land on physical batch boundaries with a question s
     CHECK(inkling_prefix_head(140, 128) == 128);
     CHECK(inkling_prefix_head(993, 256) == 0);
 }
+
+TEST_CASE("Inkling wide prefill can end with one half batch before the snapshot") {
+    CHECK(inkling_prefix_head(75, 128, true) == 0);
+    CHECK(inkling_prefix_head(76, 128, true) == 64);
+    CHECK(inkling_prefix_head(929, 128, true) == 896);
+    CHECK(inkling_prefix_head(993, 128, true) == 960);
+    CHECK(inkling_prefix_head(993, 256, true) == 0);
+    for (size_t n = 0; n <= 2048; ++n) {
+        const auto wide = inkling_prefix_head(n, 128);
+        const auto hybrid = inkling_prefix_head(n, 128, true);
+        CHECK((hybrid == wide || hybrid == wide + 64));
+        CHECK(hybrid == inkling_prefix_head(n, 64));
+        CHECK(hybrid == inkling_prefix_head(n, 64, true));
+        CHECK((hybrid == 0 || (n - hybrid >= 12 && n - hybrid < 76)));
+    }
+}
