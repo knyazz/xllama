@@ -386,7 +386,8 @@ class LlamaSession final : public Session {
                                     : "[xllama] inkling live blk.0.attn_k.weight D3D12 bytes=") +
                     std::to_string(m_d3d12_weight_bytes) + "\n");
                 if (m_d3d12_weight_bytes !=
-                    ggml_row_size(GGML_TYPE_Q8_0, 2304) * 1024 * m_live_projections) {
+                    d3d12_weight_extent(ggml_row_size(GGML_TYPE_Q8_0, 2304) * 1024) *
+                        m_live_projections) {
                     m_ctx.reset();
                     if (err)
                         *err = "Unexpected Inkling projection bytes on D3D12";

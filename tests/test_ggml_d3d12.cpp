@@ -1903,3 +1903,11 @@ TEST_CASE("D3D12 projection scheduling restores the caller policy") {
     }
     CHECK_FALSE(Scope::projection_only());
 }
+
+TEST_CASE("Inkling K and V include per-tensor D3D12 tail padding before alignment") {
+    const auto bytes = ggml_row_size(GGML_TYPE_Q8_0, 2304) * 1024;
+    CHECK(xllama::d3d12_weight_extent(bytes) == 2507008);
+    CHECK(2 * xllama::d3d12_weight_extent(bytes) == 5014016);
+    CHECK(xllama::d3d12_weight_extent(240) == 256);
+    CHECK(xllama::d3d12_weight_extent(241) == 512);
+}

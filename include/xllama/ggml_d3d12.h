@@ -56,6 +56,14 @@ class D3d12ProjectionScope {
     }
 };
 
+inline constexpr size_t kD3d12BufferAlignment = 256;
+inline constexpr size_t kD3d12WeightPadding = 16;
+
+// ggml pads each weight independently before aggregating the buffer size.
+inline constexpr size_t d3d12_weight_extent(size_t bytes) {
+    return GGML_PAD(bytes + kD3d12WeightPadding, kD3d12BufferAlignment);
+}
+
 // Rows per thread group and threads per group of every mmv kernel
 // (shaders/ggml_d3d12_mmv_*.hlsl).
 inline constexpr int kD3d12MmvRows = 4;

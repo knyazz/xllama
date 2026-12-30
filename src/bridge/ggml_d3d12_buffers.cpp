@@ -65,7 +65,7 @@ const char* weights_buft_name(ggml_backend_buffer_type_t) {
     return "D3D12_Weights";
 }
 size_t buft_alignment(ggml_backend_buffer_type_t) {
-    return 256;
+    return kD3d12BufferAlignment;
 }
 bool buft_is_host_true(ggml_backend_buffer_type_t) {
     return true;
@@ -73,7 +73,7 @@ bool buft_is_host_true(ggml_backend_buffer_type_t) {
 // The Q4_0/Q6_K kernels read whole aligned dwords, up to 2 bytes past a
 // tensor's last block; root descriptors have no bounds check, so pad.
 size_t weights_alloc_size(ggml_backend_buffer_type_t, const ggml_tensor* t) {
-    return ggml_nbytes(t) + 16;
+    return ggml_nbytes(t) + kD3d12WeightPadding;
 }
 
 ggml_backend_buffer_t alloc_buf(ggml_backend_buffer_type_t buft, size_t size, bool host) {
