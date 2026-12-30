@@ -1,0 +1,1 @@
+- **Fill the console chat prompt over LAN.** `POST /api/ui/input` puts a draft in the empty prompt box for review before pressing **Run**.

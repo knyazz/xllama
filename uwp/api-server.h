@@ -11,6 +11,7 @@
 #include "xllama/api_auth.h"
 #include "xllama/api_port.h"
 
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -27,6 +28,10 @@ struct ServerStatus {
     int port = 0;
     std::string message;
 };
+
+// Called on a LAN worker. The page checks the listener again on the UI thread.
+using PromptInput = std::function<bool(const std::wstring&, const std::function<bool()>&)>;
+void set_prompt_input(PromptInput input);
 
 // Bind and return; the global StreamSocketListener keeps accepting callbacks.
 // Safe to call repeatedly for the same port. A different port performs a

@@ -38,6 +38,8 @@ TEST_CASE("api route: every documented method and path reaches its handler") {
     CHECK(resolve_api_route("POST", "/api/embed") == ApiRoute::OllamaEmbed);
     CHECK(resolve_api_route("POST", "/api/embeddings") == ApiRoute::OllamaEmbeddings);
     CHECK(resolve_api_route("POST", "/v1/embeddings") == ApiRoute::Embeddings);
+    CHECK(resolve_api_route("POST", "/api/ui/input") == ApiRoute::UiInput);
+    CHECK(resolve_api_route("GET", "/api/ui/input") == ApiRoute::NotFound);
     CHECK(resolve_api_route("POST", "/v1/preferences") == ApiRoute::Preferences);
     CHECK(resolve_api_route("GET", "/v1/training/status") == ApiRoute::TrainingStatus);
     CHECK(resolve_api_route("POST", "/v1/images/generations") == ApiRoute::ImagesGenerations);

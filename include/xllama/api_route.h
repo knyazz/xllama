@@ -28,6 +28,7 @@ enum class ApiRoute {
     OllamaEmbed,
     OllamaEmbeddings, // deprecated single-prompt adapter
     Embeddings,
+    UiInput,
     Preferences,
     TrainingStatus,
     ImagesGenerations,
@@ -61,6 +62,7 @@ inline constexpr ApiRouteEntry kApiRoutes[] = {
     {"POST", "/api/embed", ApiRoute::OllamaEmbed},
     {"POST", "/api/embeddings", ApiRoute::OllamaEmbeddings},
     {"POST", "/v1/embeddings", ApiRoute::Embeddings},
+    {"POST", "/api/ui/input", ApiRoute::UiInput},
     {"POST", "/v1/preferences", ApiRoute::Preferences},
     {"GET", "/v1/training/status", ApiRoute::TrainingStatus},
     {"POST", "/v1/images/generations", ApiRoute::ImagesGenerations},

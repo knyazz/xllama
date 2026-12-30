@@ -528,6 +528,26 @@ MainPageController::MainPageController() {
 
 void MainPageController::Init() {
     auto self = weak_from_this();
+    #ifndef XLLAMA_STORE_SKU
+    api::set_prompt_input([self, dispatcher = m_root.Dispatcher()](
+                              const std::wstring& text, const std::function<bool()>& current) {
+        bool filled = false;
+        dispatcher
+            .RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal,
+                      [&] {
+                          auto page = self.lock();
+                          if (!page || !current() || page->m_pane_open.load() ||
+                              page->m_settings_loading || page->m_is_running.load() ||
+                              !page->m_promptInput.IsEnabled() ||
+                              !page->m_promptInput.Text().empty())
+                              return;
+                          page->m_promptInput.Text(text);
+                          filled = true;
+                      })
+            .get();
+        return filled;
+    });
+    #endif
     m_russianButton.Click([self](IInspectable const&, RoutedEventArgs const&) {
         if (auto s = self.lock())
             s->ShowRussianKeyboard();

@@ -290,6 +290,7 @@ failed` line with the cause. `malformed request body` (400) means only that a
 | `POST`    | `/api/embed`               | Ollama-style embeddings for one string or a batch, catalogue embedding GGUF/llama.cpp only.                                                                                                            |
 | `POST`    | `/api/embeddings`          | Deprecated Ollama single-prompt embeddings adapter.                                                                                                                                                    |
 | `POST`    | `/v1/embeddings`           | OpenAI embeddings shape; `encoding_format` accepts `float` or `base64`.                                                                                                                                |
+| `POST`    | `/api/ui/input`            | Fill the empty chat prompt on the console without sending it.                                                                                                                                          |
 | `POST`    | `/v1/preferences`          | Append a preference sample (`label` + `messages[]`) to `training/samples.jsonl` — same contract as the UI rate op (#118).                                                                              |
 | `GET`     | `/v1/training/status`      | `result.done` / `progress.json` / last personalized `result.json` + usable sample count (#118).                                                                                                        |
 | `POST`    | `/v1/images/generations`   | SD-Turbo image gen (`prompt`, `steps` 1–4, `seed`); returns OpenAI-ish `{data:[{b64_json,path}]}` (#118). Shares process-wide compute admission with chat, embeddings and training.                    |
@@ -1304,6 +1305,17 @@ that limit are truncated when `truncate=true` (default), or rejected with 400 wh
 Embedding models retain their own pooling behavior from GGUF metadata. The API does not inject task prefixes automatically: clients must prepend the appropriate instruction strings themselves. Models can be downloaded only from the built-in model list; full Ollama model-management parity is not implemented: `/api/show` reports
 what [Ollama connection checks](#ollama-connection-checks-apiversion-apishow)
 lists, and `/api/create`, `/api/copy` and `/api/push` are not served.
+
+### Console chat draft (`POST /api/ui/input`)
+
+Send UTF-8 JSON such as `{"text":"Привет! Как дела?"}` to the LAN base address
+without the `/v1` prefix. The usual origin and token checks apply. With no
+token configured, anyone who can reach the listener can put text on the TV.
+The console user reviews the draft and selects **Run** to send it.
+
+A successful write returns `200` with `{"filled":true,"sent":false}`.
+Missing, empty, non-string or NUL-containing text returns `400`. A busy
+or nonempty prompt returns `409` and keeps the existing draft.
 
 ### Preferences (`POST /v1/preferences`)
 

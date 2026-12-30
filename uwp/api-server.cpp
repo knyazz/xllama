@@ -133,6 +133,7 @@ std::unique_lock<std::mutex> acquire_hub_or_busy() {
 }
 
 std::mutex g_state_mtx;
+PromptInput g_prompt_input; // protected by g_state_mtx
 ServerStatus g_status;
 uint64_t g_generation = 0; // invalidates callbacks accepted by an older listener
 
@@ -2923,6 +2924,46 @@ void handle_connection(StreamSocket const& socket, uint64_t generation) {
             return g_status.state == ServerState::Running && generation == g_generation;
         };
 
+        if (route == ::xllama::ApiRoute::UiInput) {
+            std::wstring text;
+            try {
+                JsonObject root{nullptr};
+                if (JsonObject::TryParse(winrt::to_hstring(req.body), root) && root) {
+                    const auto value = root.GetNamedString(L"text", L"");
+                    text.assign(value.c_str(), value.size());
+                }
+            } catch (const winrt::hresult_error&) {
+                // Invalid JSON or a non-string field.
+            }
+            if (text.empty() || text.find(L'\0') != std::wstring::npos) {
+                write_response(socket, "400 Bad Request",
+                               openai_error_json("expected a non-empty text string without NUL"));
+                return;
+            }
+
+            PromptInput input;
+            {
+                std::lock_guard<std::mutex> lock(g_state_mtx);
+                input = g_prompt_input;
+            }
+            // Never hold the listener mutex while waiting for the UI thread.
+            bool filled = false;
+            try {
+                filled = input && input(text, listener_is_current);
+            } catch (const winrt::hresult_error&) {
+                write_response(socket, "503 Service Unavailable",
+                               openai_error_json("chat UI unavailable"));
+                return;
+            }
+            if (!filled) {
+                write_response(socket, "409 Conflict",
+                               openai_error_json("prompt is busy or already contains a draft"));
+                return;
+            }
+            write_response(socket, "200 OK", R"({"filled":true,"sent":false})");
+            return;
+        }
+
         // OpenAI chat and the native Ollama text routes share one handler: the
         // native body is checked and translated into the chat body before
         // compute admission (api_ollama.h), and only the reply wire differs.
@@ -3352,6 +3393,11 @@ void stop_server_locked(bool write_log) {
 }
 
 } // namespace
+
+void set_prompt_input(PromptInput input) {
+    std::lock_guard<std::mutex> lock(g_state_mtx);
+    g_prompt_input = std::move(input);
+}
 
 ServerStatus server_status() {
     std::lock_guard<std::mutex> lock(g_state_mtx);
