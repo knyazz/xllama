@@ -1,1 +1,1 @@
-- Use the default Xbox keyboard layout for chat. Press **A** in the prompt to type. **РУ** remains available as a fallback for Cyrillic input.
+- Press **A** in the chat field to use the Xbox system keyboard with the default input scope. Select **РУ** to type in Russian without changing Xbox language or region settings.

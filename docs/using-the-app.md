@@ -52,11 +52,11 @@ sell models or apps.
 
 ## Chat
 
-Select the chat field and press **A** to open the Xbox system keyboard. For Russian,
-check the keyboard language under **Settings → System → Language & location** on Xbox.
+Select the chat field and press **A** to open the Xbox system keyboard. Available layouts depend on Xbox settings under **Settings → System → Language & location**.
+On our Series S running build 4079, Russian appeared in the chat field after changing the regional language setting and restarting the console.
 Close the keyboard to review your draft, then select **Run** to send it.
 
-If Russian is unavailable, select **РУ** next to the chat prompt. Use the D-pad and **A**
+To type in Russian without changing Xbox settings, select **РУ** next to the chat prompt. Use the D-pad and **A**
 to type, **АБВ / абв** to switch case, **Пробел** for a space and **⌫** to
 erase the last character. Up and Down move one letter row at a time. The keyboard appends to your existing draft.
 **Готово** returns the edited text to the prompt without sending it.
