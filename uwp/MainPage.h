@@ -213,7 +213,7 @@ class MainPageController : public std::enable_shared_from_this<MainPageControlle
     // Prompt box and feedback buttons are off while a run is in progress.
     void SetTrainInputLocked(bool locked);
     static constexpr const wchar_t* kPromptPlaceholder =
-        L"Type your prompt here (gamepad A → opens keyboard)...";
+        L"Press A to type with the Xbox keyboard / Нажмите A для ввода";
     bool PublishPersonalizedModel(const std::string& merged_gguf_path,
                                   const ::xllama::TrainedModel& meta, std::string* err = nullptr);
     #ifndef XLLAMA_STORE_SKU

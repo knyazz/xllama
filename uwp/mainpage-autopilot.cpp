@@ -13,9 +13,9 @@ namespace xllama {
 // ---------------------------------------------------------------------------
 // Autopilot — scripted validation of the real XAML UI.
 //
-// Dev Mode gives the console no working text-input path (the Xbox companion
-// app's remote keyboard does not connect to a Dev-Mode console), so the §2
-// routing A/B, §7c TAESD and GGUF-chat validations could only be done by hand.
+// The Xbox companion app's remote keyboard does not connect to a Dev Mode
+// console. The §2 routing A/B, §7c TAESD and GGUF-chat checks previously
+// required manual text entry.
 // This driver replays a JSON action list against the same controller methods
 // the buttons call (StartInference / NewChat / LoadConversation / StartDiffusion),
 // on the UI thread, from a background MTA thread — no UI code is duplicated.

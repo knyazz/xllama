@@ -12,7 +12,7 @@ For example, a developer can give an OpenCode client a small Python function and
 | [Dory 2.0 4B](https://huggingface.co/ai-laboratories/Dory2.0-4B-GGUF) `Q4_K_M`  | Code edits and tests. GPU attention and saved recurrent state let follow-up questions reuse part of an earlier prompt.                            | Use 16K for routine work. At 24K and 32K, ask for individual facts and verify them against the source. |
 | [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-IQ1_S` | Documentation and assisted code review. The CPU loads selected experts from SSD into a bounded cache and reuses a saved prompt prefix.            | Start with 2K. The experimental 4K profile can take several minutes to process a new prompt.           |
 
-For Russian input, select **РУ** to type with the controller without changing the console language. A computer can also [fill an empty TV prompt](docs/api-endpoint.md#console-chat-draft-post-apiuiinput) over LAN. Review the draft on the TV and press **Run** to send it.
+Press **A** in the chat field to open the [Xbox keyboard](docs/using-the-app.md#chat). A computer can also [fill an empty TV prompt](docs/api-endpoint.md#console-chat-draft-post-apiuiinput) over LAN. Review the draft on the TV and press **Run** to send it.
 
 **Validation status.** [Build 4079](https://github.com/knyazz/xllama/commit/eaef5676f41b88c60c3e477e7f455a77252d8a15) is the Series S reference for these experiments. The OpenCode trials used selected tasks and client-side checks. The [4080 candidate and upstream merge](CHANGELOG.md#xbox-dev-history) passed host checks and still need a Windows package and console validation. The catalogue charts below describe upstream models.
 

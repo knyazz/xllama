@@ -181,14 +181,7 @@ void MainPageController::BuildUI() {
     // programmatic focus.
     prepare_pad_text_box(m_promptInput);
     m_promptInput.IsFocusEngagementEnabled(true);
-    {
-        using namespace winrt::Windows::UI::Xaml::Input;
-        InputScopeName sname;
-        sname.NameValue(InputScopeNameValue::Chat);
-        InputScope scope;
-        scope.Names().Append(sname);
-        m_promptInput.InputScope(scope);
-    }
+    // Leave the input scope at the system default for multilingual prompts.
 
     // RichTextBlock: O(1) per-token append via Paragraph.Inlines (vs O(n²) TextBlock.Text)
     m_outputBody = RichTextBlock();

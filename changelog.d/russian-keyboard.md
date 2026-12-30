@@ -1,1 +1,1 @@
-- **Type Russian chat prompts with the controller.** The **РУ** button opens a Cyrillic keyboard without changing the console language.
+- Use the default Xbox keyboard layout for chat. Press **A** in the prompt to type. **РУ** remains available as a fallback for Cyrillic input.
