@@ -151,3 +151,20 @@ TEST_CASE("resident Flash KV admission caps the reported budget and fails closed
     CHECK_FALSE(admit({700, 3800, false}, 3800).ok);
     CHECK_FALSE(xllama::admit_resident_flash_kv(std::nullopt, 2048, 900, 5120, gpu, 0).ok);
 }
+
+TEST_CASE("Inkling widens only the standard 2K CPU profile and charges the larger arena") {
+    const auto base = xllama::inkling_plan(2048, 2560, 0, 64);
+    const auto wide = xllama::inkling_plan(2048, 2560, 0, 128);
+    CHECK(base.ubatch == 64);
+    CHECK(wide.ubatch == 128);
+    CHECK(wide.memory.host_mb() == base.memory.host_mb() + 128);
+    CHECK(wide.memory.device_mb == 0);
+    CHECK(xllama::inkling_plan(2048, 2560, 0, 256).ubatch == 64);
+    CHECK(xllama::inkling_plan(4096, 2048, 0, 128).ubatch == 64);
+    CHECK(xllama::inkling_plan(2048, 2816, 0, 128).ubatch == 64);
+    for (int live : {1, 2}) {
+        const auto gpu = xllama::inkling_plan(2048, 2560, live, 128);
+        CHECK(gpu.ubatch == 64);
+        CHECK(gpu.memory.device_mb == static_cast<size_t>(128 + 3 * live));
+    }
+}

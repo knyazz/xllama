@@ -823,8 +823,8 @@ class LlamaSession final : public Session {
                     if (head > kv_keep)
                         capture_points.push_back(head);
                 }
-            } else if (full_prompt && m_needs_prefix_snapshot && seq_n > 64 && ubatch == 64) {
-                const size_t head = ((seq_n - 12) / 64) * 64;
+            } else if (full_prompt && m_needs_prefix_snapshot) {
+                const size_t head = inkling_prefix_head(seq_n, ubatch);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -2102,20 +2102,18 @@ static int inkling_live_k() {
     return mode == 1 || mode == 2 ? mode : 0;
 }
 
-// Charge the shared compute arena against both UMA budgets for the live probe.
-static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx, int live) {
-    const size_t device = live ? 128 + 3 * live : 0;
-    if (ctx == 4096)
-        return {1200 + inkling_cache_mib, 800, 128 + 192, device};
-    return {1200 + inkling_cache_mib, 400, 128 + 192, device};
+static InklingPlan local_inkling_plan(int ctx, size_t cache_mib, int live) {
+    return inkling_plan(ctx, cache_mib, live, read_local_int("inkling-ubatch.txt", 64));
 }
+
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
     if (!plan)
         return std::nullopt;
     install_llama_log();
     if (inkling_file(plan->path))
-        return inkling_memory(inkling_cache_size(plan->n_ctx), plan->n_ctx, inkling_live_k());
+        return local_inkling_plan(plan->n_ctx, inkling_cache_size(plan->n_ctx), inkling_live_k())
+            .memory;
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -2135,6 +2133,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const bool streamed = inkling_file(abs_path);
     const int live_k = streamed ? inkling_live_k() : 0;
     const size_t inkling_cache_mib = streamed ? inkling_cache_size(n_ctx) : 0;
+    const auto inkling =
+        streamed ? local_inkling_plan(n_ctx, inkling_cache_mib, live_k) : InklingPlan{};
     if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
                      (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
                      sp.kv_q8 || sp.rerank || !sp.lora_path.empty() || sp.prompt_lookup ||
@@ -2158,10 +2158,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // context this session will create, against the app's memory limit and
     // the GPU budget.
     {
-        auto need =
-            streamed
-                ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib, n_ctx, live_k))
-                : estimate_session_memory(abs_path, mparams, chat_cparams);
+        auto need = streamed ? std::optional<SessionMemory>(inkling.memory)
+                             : estimate_session_memory(abs_path, mparams, chat_cparams);
         if (resident_requested) {
             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
                                                    app_memory_limit_mb(), gpu_mem_info(), 0);
@@ -2217,8 +2215,9 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                 }
             }
             char cache_msg[96];
-            std::snprintf(cache_msg, sizeof(cache_msg), "[xllama] inkling cache: %zu MiB\n",
-                          inkling_cache_mib);
+            std::snprintf(cache_msg, sizeof(cache_msg),
+                          "[xllama] inkling cache: %zu MiB ubatch=%d\n", inkling_cache_mib,
+                          inkling.ubatch);
             log_output(cache_msg);
             stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20,
                                                       read_local_int("inkling-ahead.txt", 0) == 1});
@@ -2291,8 +2290,8 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     log_output("[xllama] Session: GGUF model loaded via llama.cpp (persistent)\n");
     auto session = std::make_unique<LlamaSession>(
         LlamaModelPtr(raw_model), std::move(adapter), sp.lora_scale, n_ctx, n_threads, sp.n_batch,
-        sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots, gpu_layers, abs_path, mparams,
-        sp.rerank, resident_admitted, sp.gqa_prefill, sp.gqa_decode);
+        streamed ? inkling.ubatch : sp.n_ubatch, sp.kv_q8, sp.prompt_lookup, sp.prefix_snapshots,
+        gpu_layers, abs_path, mparams, sp.rerank, resident_admitted, sp.gqa_prefill, sp.gqa_decode);
     #ifdef XLLAMA_MOE_STREAMING
     if (stream) {
         try {

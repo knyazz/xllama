@@ -28,6 +28,20 @@ struct SessionMemory {
     std::size_t host_mb() const;
 };
 
+// Keep the physical batch and its admission charge together. Restrict the
+// wider CPU trial to the standard 2K cache, without live GPU projections.
+struct InklingPlan {
+    int ubatch;
+    SessionMemory memory;
+};
+
+inline InklingPlan inkling_plan(int ctx, std::size_t cache_mib, int live, int requested) {
+    const bool wide = requested == 128 && ctx == 2048 && cache_mib == 2560 && live == 0;
+    const std::size_t arena = wide ? 256 : 128;
+    const std::size_t device = live ? arena + 3 * live : 0;
+    return {wide ? 128 : 64, {1200 + cache_mib, ctx == 4096 ? 800u : 400u, arena + 192, device}};
+}
+
 // Aggregates the pin's buffer-type breakdown in bytes before rounding each
 // charge up to MiB. A UMA allocation contributes to each applicable quota.
 class SessionMemoryEstimate {

@@ -303,3 +303,13 @@ TEST_CASE("compact SWA only reuses prefixes with a complete local window") {
     CHECK(swa_prefix_resident(0, 512, -1, -1));
     CHECK(swa_prefix_resident(16, 0, -1, -1));
 }
+
+TEST_CASE("Inkling snapshots land on physical batch boundaries with a question suffix") {
+    CHECK(inkling_prefix_head(0, 128) == 0);
+    CHECK(inkling_prefix_head(993, 0) == 0);
+    CHECK(inkling_prefix_head(993, 64) == 960);
+    CHECK(inkling_prefix_head(993, 128) == 896);
+    CHECK(inkling_prefix_head(139, 128) == 0);
+    CHECK(inkling_prefix_head(140, 128) == 128);
+    CHECK(inkling_prefix_head(993, 256) == 0);
+}

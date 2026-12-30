@@ -209,4 +209,11 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
     return plan;
 }
 
+// Leave the changing question outside the one streamed-model snapshot.
+inline size_t inkling_prefix_head(size_t tokens, size_t ubatch) {
+    if ((ubatch != 64 && ubatch != 128) || tokens <= 12)
+        return 0;
+    return ((tokens - 12) / ubatch) * ubatch;
+}
+
 } // namespace xllama
