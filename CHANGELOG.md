@@ -9,6 +9,49 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries for the next release are in [`changelog.d/`](changelog.d/README.md), one file per change.
 
+## [1.17.0]
+
+User-facing notes: [docs/releases/v1.17.0.md](docs/releases/v1.17.0.md).
+
+- **Build a local NPC conversation on Windows x64.** The GDK PC smoke and The Lantern Gate demo exercise interruptible dialogue with one resident session, scripted fallback and replay. The PC scene is separate from the Xbox app (#1294).
+- **Repeated context-shift checks read the full generation log.** The console driver accepts the timing and memory fields emitted after the speculative decoding counters and still rejects incomplete records (#725).
+
+## [1.16.1]
+
+User-facing notes: [docs/releases/v1.16.1.md](docs/releases/v1.16.1.md).
+
+- **The GGUF path calls llama.cpp through `llama_batch_ext` and `llama_process`.**
+  llama.cpp deprecates `llama_decode`, `llama_encode` and the `llama_batch`
+  helpers after v0.8.0. Results do not change: on the current pin the old calls
+  already converted to the new ones, and the logit dumps of every generative
+  catalogue GGUF are byte-identical before and after. In `xllama.log`, an
+  aborted prefill no longer has llama.cpp's `failed to decode, ret = 2` line;
+  the `failed to compute graph` line and xllama's own line stay (#1288, #1291).
+
+## [1.16.0]
+
+- **The LAN API refuses a `Host` header that names an unknown DNS name.** A web
+  page could repoint its own name at the console (DNS rebinding) and read the
+  GET routes as same-origin. Addresses, names without a dot and `.local` names
+  are served as before; any other name gets `403` until it is listed in
+  `LocalState\api-hosts.txt`, for example a router name such as `xbox.lan`.
+  An HTTP/1.1 request without `Host`, or with two, gets `400`
+  ([#1273](https://github.com/gianlucamazza/xllama/issues/1273)).
+- **Optional CPU MoE expert streaming for Linux builds.** With
+  `XLLAMA_ENABLE_MOE_STREAMING=ON` (preset `linux-moe`) and the
+  `patches/moe` patch applied, routed expert weights of supported MoE GGUFs
+  stay on disk and pass through the bounded `MoeExpertCache` during
+  `MUL_MAT_ID`. Default OFF; console builds are unchanged
+  ([#480](https://github.com/gianlucamazza/xllama/issues/480)).
+- **The SD-Turbo export toolchain moves to transformers 5.27, diffusers 0.43 and
+  huggingface_hub 2.8.** The exported fp32 model gives the same outputs and
+  images as with the previous pins (ADR 0003). `export_sd_turbo.sh` keeps Hub
+  kernels off.
+- **The host training toolchain moves to transformers 5.27, PEFT 0.22 and
+  huggingface-hub 2.x.** The new lock has no known advisory; the old one had 30,
+  all in filelock. The SmolLM2 recipe was requalified on the host at the bounds
+  of 2026-11-08 (ADR 0009). `run_job.sh` keeps Hub kernels off.
+
 ## [1.15.0]
 
 User-facing notes: [docs/releases/v1.15.0.md](docs/releases/v1.15.0.md).

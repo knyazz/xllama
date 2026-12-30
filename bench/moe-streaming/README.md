@@ -119,9 +119,86 @@ This strict diagnostic requires zero numeric difference and identical top-token/
 
 Existing comparator tests and synthetic equal/different-row controls were run during preparation. They validate the comparison tool, not MoE model parity. Runtime export/wiring and full-checkpoint parity remain PR 2 work.
 
+## Preparing the first verifier-compatible 24B declaration
+
+M2.4 uses the existing [unbound 24B preparation](parity-preparation.json), not
+a copy of the 8B token IDs, tokenizer or row hashes. The preparation remains
+unchanged. The contributor's
+[two-send, 511-slot Linux comparison](https://github.com/gianlucamazza/xllama/issues/480#issuecomment-8146114411)
+is useful complementary evidence; its file-backed full CPU control, sequence,
+cache capacity and prefill positions are not this campaign.
+
+Run on a suitably provisioned x86-64 Linux host. The full reference loads the
+checkpoint without mmap or lazy weights, so verify sufficient RAM for both
+weights and inference. Set `MODEL` to the exact pinned GGUF and `OUT` to a
+fresh directory outside Git. Verify the original checkpoint bytes and SHA-256,
+template, four prompt hashes, prepared source and build before inference.
+Install the existing numeric/GGUF test requirements (NumPy and gguf-py).
+
+```bash
+CANDIDATE=$(git rev-parse HEAD)
+scripts/apply-moe-patches.sh
+cmake --preset linux-moe
+cmake --build build/linux-moe --target moe-resident-reference moe-streamed-capture -j4
+export GGML_CPU_DISABLE_FUSION=1
+build/linux-moe/bin/moe-resident-reference "$MODEL" "$OUT/resident" \
+  bench/moe-streaming/prompts/{greeting-ru,arithmetic-it,code-en,prose-it}.txt
+DECL=bench/moe-streaming/parity-preparation-24b-v080.json # committed; another candidate or pin takes a new name
+python3 scripts/moe-parity-campaign.py freeze bench/moe-streaming/parity-preparation.json \
+  --checkpoint "$MODEL" --resident "$OUT/resident" --build build/linux-moe \
+  --candidate "$CANDIDATE" --output "$DECL"
+python3 scripts/verify-moe-parity.py "$DECL" "$OUT/resident" --reference-only
+```
+
+The `freeze` command accepts only an unbound preparation. It checks the
+checkpoint and prompt bindings, takes IDs and complete-row hashes from the
+actual resident export, binds the prepared source and library hashes, and
+uses the existing verifier to preflight all 24 rows before writing a new
+declaration. It refuses an export whose rendered prompt does not contain the prepared
+prompt, and it refuses to overwrite an existing declaration.
+
+Both tools record the files they read: `moe-resident-reference` writes
+`inputs.json` (size and SHA-256 of the model file, SHA-256 of each prompt
+file) and `moe-streamed-capture` adds the model file to `stream.json`.
+`freeze`, `declare` and `seal` compare those records with the declaration's
+checkpoint and prompt pins and stop on a difference, and on an export that
+lacks them. The record is the tool's own statement: it rules out a mixed-up
+file, not a modified tool, which the source and binary hashes in the
+declaration cover. The two declarations committed for v0.8.0 were made before
+the tools wrote these records; their evidence stands as recorded and is not
+re-sealed. A successful
+reference preflight proves consistency of the supplied export and declaration,
+not that the recorded exporter invocation or kernel dispatch was independently
+attested. Keep the actual command, successful exit, build and source receipts
+with the raw files. The number of executions is not inferred from exported
+rows.
+
+Review and commit the new declaration **before** either streamed run. Use the
+same verified model and CPU build with the already existing two-cache harness:
+
+```bash
+build/linux-moe/bin/moe-streamed-capture "$MODEL" "$OUT/resident" "$OUT/cache-2" 2
+build/linux-moe/bin/moe-streamed-capture "$MODEL" "$OUT/resident" "$OUT/cache-512" 512
+python3 scripts/moe-parity-campaign.py seal "$DECL" \
+  --resident "$OUT/resident" --build build/linux-moe --checkpoint "$MODEL" \
+  --candidate "$CANDIDATE" --streamed-2 "$OUT/cache-2" --streamed-512 "$OUT/cache-512" \
+  --kernel-review "reference to the CPU kernel equivalence review" --output "$OUT/sealed"
+python3 scripts/verify-moe-parity.py "$DECL" "$OUT/resident" \
+  --streamed-2 "$OUT/cache-2" --streamed-512 "$OUT/cache-512" \
+  --receipt "$OUT/sealed/receipt.json"
+```
+
+Keep the reviewed compiled source commit as `--candidate` after the declaration
+commit; do not substitute the later documentation-only commit. Retain all failed and invalid-input results.
+Zero error across all 48 required pairs completes this strict numerical
+diagnostic only; separate native worker/ownership, Windows and console
+acceptance remains with [#480](https://github.com/gianlucamazza/xllama/issues/480)
+and [#481](https://github.com/gianlucamazza/xllama/issues/481). GPU and
+cache policy are independent gates.
+
 ## Reproducing the 8B resident reference
 
-The [8B declaration](parity-preparation-8b.json) records a resident-only CPU export from the complete checkpoint. It binds the input and output hashes, frozen token IDs, model settings and build receipt. Candidate identity and both streamed exports are pending.
+The [8B declaration](parity-preparation-8b.json) records a resident-only CPU export from the complete checkpoint. It binds the input and output hashes, frozen token IDs, model settings and build receipt. Its candidate identity stays empty: it is the reference that later declarations are checked against.
 
 From the repository root, use the pinned llama.cpp submodule and a host with enough RAM for the full GGUF and inference workspace. Download the exact [checkpoint revision](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/tree/49c14831707011e64d70b2ebd8462ba08d608434), then verify the size and SHA-256 against the declaration before running.
 
@@ -143,6 +220,30 @@ GGML_CPU_DISABLE_FUSION=1 "$moe_output/resident-reference" \
 ```
 
 Use a fresh output directory for each run and retain it only after a successful exit. Each case contains the rendered text, token IDs and one complete little-endian float32 vocabulary row per declared step on the x86-64 host. Step zero is the end of prefill. Later steps count continuation IDs already fed to the context. The raw files stay outside version control. For each case, compare the token IDs and SHA-256 hashes with the declaration before using a regenerated reference for candidate evaluation. Bind streamed rows to the tokenizer and vocabulary using the hash rules in the declaration.
+
+## Running the 8B campaign
+
+A new llama.cpp pin or candidate needs its own declaration. Commit it before any streamed run. The [declaration for the v0.8.0 pin](parity-preparation-8b-v080.json) and its [result](../../docs/research/evidence/2026-12-22-moe-8b-host-parity/README.md) were made this way:
+
+```bash
+scripts/apply-moe-patches.sh
+cmake --preset linux-moe
+cmake --build build/linux-moe --target moe-resident-reference moe-streamed-capture -j4
+export GGML_CPU_DISABLE_FUSION=1
+build/linux-moe/bin/moe-resident-reference MODEL.gguf OUT/resident \
+  bench/moe-streaming/prompts/{greeting-ru,arithmetic-it,code-en,prose-it}.txt
+python3 scripts/moe-parity-campaign.py declare bench/moe-streaming/parity-preparation-8b.json \
+  --resident OUT/resident --build build/linux-moe --output NEW-DECLARATION.json
+git add NEW-DECLARATION.json && git commit
+build/linux-moe/bin/moe-streamed-capture MODEL.gguf OUT/resident OUT/cache-2 2
+build/linux-moe/bin/moe-streamed-capture MODEL.gguf OUT/resident OUT/cache-512 512
+python3 scripts/moe-parity-campaign.py seal NEW-DECLARATION.json \
+  --resident OUT/resident --build build/linux-moe --checkpoint MODEL.gguf \
+  --streamed-2 OUT/cache-2 --streamed-512 OUT/cache-512 \
+  --kernel-review "reference to the kernel review" --output OUT/sealed
+```
+
+`declare` refuses a prompt or token that differs from the earlier declaration. `seal` writes the sidecars from what each capture recorded, not from the declaration, so the verifier below still compares two independent sources.
 
 ## Verifying the 8B reference and streamed parity
 

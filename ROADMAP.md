@@ -2,11 +2,12 @@
 
 ## Current product state
 
-The current Developer Mode release is **1.15.0.0**. Its package uses the
+The Developer Mode source version is **1.17.0.0**. For the latest published package,
+see [GitHub Releases](https://github.com/gianlucamazza/xllama/releases/latest). The package uses the
 `GianlucaMazza.xllama` identity. It supports Xbox Series S and Series X.
 The project measures on Series S, with independent Series X results scoped
 in the [positioning guide](docs/positioning.md#series-x).
-See the [release notes](docs/releases/v1.15.0.md),
+See the [release notes](docs/releases/v1.17.0.md),
 [installation guide](docs/install-release.md), and [changelog](CHANGELOG.md)
 for released and unreleased changes.
 
@@ -17,22 +18,18 @@ a gamepad UI and an opt-in LAN integration surface. The
 
 ## Current follow-up priorities
 
-1. **Engineering consolidation and the next release.** 1.13.0 ships
-   speech-to-text (dictation in the app and the LAN transcription route),
-   the first-launch model choice with no default model, Markdown chat
-   replies, trained models kept apart from downloads, the reasoning tier
-   (`lfm3-1.7b`), Granite, EmbeddingGemma 2 and a reranker, and the llama.cpp
-   v0.8.0 pin qualified in
-   [#741](https://github.com/gianlucamazza/xllama/issues/741); the
-   [release notes](docs/releases/v1.15.0.md) list them. Keep the
+1. **Engineering consolidation and the next release.** The release notes describe
+   changes from 1.13.0 through 1.17.0:
+   [1.13](docs/releases/v1.13.0.md), [1.14](docs/releases/v1.14.0.md),
+   [1.15](docs/releases/v1.15.0.md), [1.16](docs/releases/v1.16.0.md), [1.16.1](docs/releases/v1.16.1.md) and [1.17](docs/releases/v1.17.0.md). Keep the
    reproducibility, runtime and client validation work in
-   [#395](https://github.com/gianlucamazza/xllama/issues/395). Open follow-ups:
-   the speech-to-text console gates
+   [#395](https://github.com/gianlucamazza/xllama/issues/395). The
+   [repeated context-shift measurements](bench/results/2026-12-30-hybrid-shifts-series-s/README.md)
+   for [#725](https://github.com/gianlucamazza/xllama/issues/725) are complete.
+   Open follow-ups include the speech-to-text console gates
    ([#1140](https://github.com/gianlucamazza/xllama/issues/1140)–[#1143](https://github.com/gianlucamazza/xllama/issues/1143))
    and dictation's muted-headset message
-   ([#1139](https://github.com/gianlucamazza/xllama/issues/1139)), repeated
-   hybrid shifts in one conversation
-   ([#725](https://github.com/gianlucamazza/xllama/issues/725)), the D3D12
+   ([#1139](https://github.com/gianlucamazza/xllama/issues/1139)), the D3D12
    segment ([#753](https://github.com/gianlucamazza/xllama/issues/753)) and
    four-column prefill campaign
    ([#778](https://github.com/gianlucamazza/xllama/issues/778)), and the
@@ -71,12 +68,14 @@ a gamepad UI and an opt-in LAN integration surface. The
    See the [research package](paper/README.md) and
    [benchmark protocol](bench/README.md).
 4. **Catalogue and platform exploration.** Follow the
-   [model candidates tracker](https://github.com/gianlucamazza/xllama/issues/523),
+   [model candidates tracker](https://github.com/gianlucamazza/xllama/issues/1262),
    the [model matrix](docs/model-matrix.md), and the
    [new model types tracker](https://github.com/gianlucamazza/xllama/issues/562).
-   Keep each candidate behind host smoke and console qualification. Keep the
-   models in [#522](https://github.com/gianlucamazza/xllama/issues/522)
-   blocked on the separately tracked llama.cpp pin work. The owner approved a
+   Keep each candidate behind host smoke and console qualification. The
+   llama.cpp v0.8.0 pin shipped in 1.13.0, and
+   [#522](https://github.com/gianlucamazza/xllama/issues/522) is closed. The next pin is
+   proposed in [#1157](https://github.com/gianlucamazza/xllama/issues/1157):
+   the desk check is done, and nothing is bumped without the owner's approval. The owner approved a
    post-M0 evaluation. Selecting a revision and running the full-catalogue
    regression need a separate PR. M1 also requires its own approval and
    either a landed pin bump or an explicit deferral.
@@ -132,9 +131,11 @@ through [#481](https://github.com/gianlucamazza/xllama/issues/481). The
 [readiness report](docs/research/moe-upstream-readiness.md) holds the
 revision-specific evidence and prerequisites. The portable Reader, cache and lease
 candidate for #479 merged in
-[#668](https://github.com/gianlucamazza/xllama/pull/668). The next
-contribution gate is native CPU integration and numerical parity in
-[#480](https://github.com/gianlucamazza/xllama/issues/480). Upstream Xbox CPU
+[#668](https://github.com/gianlucamazza/xllama/pull/668). The
+native CPU path of [#480](https://github.com/gianlucamazza/xllama/issues/480)
+passed
+[full-checkpoint 8B parity on the host](docs/research/evidence/2026-12-22-moe-8b-host-parity/README.md) and
+[24B parity on the host](docs/research/evidence/2026-12-28-moe-24b-host-parity/README.md). Upstream Xbox CPU
 and GPU acceptance remain separate stages in #481. Catalogue admission keeps
 its own gate in [#273](https://github.com/gianlucamazza/xllama/issues/273).
 The out-of-core plan in [#536](https://github.com/gianlucamazza/xllama/issues/536)

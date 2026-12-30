@@ -275,7 +275,7 @@ scripts/            Deploy, bench, validate, crossbuild, coherence
 docs/               SSOT map is docs/README.md
 shaders/            HLSL and generated DXIL for the GPU probes and the d3d12 backend (targets.json; scripts/compile-shaders.py)
 bench/              Raw results and comparison policy
-demo/               Capture scripts: what the demo video records, reviewable in a PR
+demo/               Video capture scripts and Lantern Gate PC demo (lantern-gate/)
 patches/            llama.cpp and vendor patches applied at UWP build time
 diffusion/          SD-Turbo → ONNX host toolchain (not inside the MSIX)
 paper/              Citable research package
@@ -326,6 +326,7 @@ Load-bearing headers agents usually touch:
 | `withdrawn_models.h`                 | Catalogue ids that must not be downloadable                                                  |
 | `model_write.h`                      | Shared writer ownership before model mutation                                                |
 | `api_policy.h`                       | Classifies a tool proposal (no executor); `response_format`, numeric and `num_ctx` checks    |
+| `api_host.h`                         | LAN API Host check against DNS rebinding: addresses, local names, `api-hosts.txt`            |
 | `response_format.h`                  | JSON response formats (#1169): schema to llama.cpp grammar, reasoning off, ONNX refusal      |
 | `training.h` / `device_train.h`      | Job validation and Lane B device train                                                       |
 | `personalize.h`                      | In-app personalize helpers                                                                   |
@@ -377,9 +378,9 @@ UWP CI is `.github/workflows/build-uwp.yml` on `windows-2022`:
 | `xllama-appx-llamacpp` | Bench-only llama.cpp lane, not the pad chat build         |
 | `xllama-appx-store`    | Store SKU, only `workflow_dispatch` with `store_sku=true` |
 
-That CI MSVC package is the shipping and measurement path on Series S. A
-Linux `scripts/crossbuild-uwp.sh` package can launch; ORT/GenAI, first boot,
-and uptime are not the product claim. See
+That CI MSVC package is the usual shipping and measurement path on Series S.
+v1.16.0 shipped a Linux `scripts/crossbuild-uwp.sh` package instead, after it
+passed every release gate; it has no build attestation. See
 [docs/crossbuild-console.md](docs/crossbuild-console.md).
 
 Local UWP package:

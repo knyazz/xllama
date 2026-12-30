@@ -3,6 +3,10 @@ add_executable(test-sdk-consumer test_sdk_consumer.cpp)
 target_link_libraries(test-sdk-consumer PRIVATE xllama)
 add_test(NAME test-sdk-consumer COMMAND test-sdk-consumer)
 
+add_executable(lantern-review ../demo/lantern-gate/review.cpp)
+target_link_libraries(lantern-review PRIVATE xllama)
+add_test(NAME lantern-route COMMAND lantern-review)
+
 # The ```cpp example blocks of docs/sdk/ compile and link against the same
 # target (scripts/sdk-doc-examples.py). A whole program is its own executable;
 # runs of statements share one, built but not run: they need models on disk.
@@ -67,6 +71,8 @@ add_executable(xllama-tests
     test_api_delete.cpp
     test_latency_stats.cpp
     test_session.cpp
+    test_dialogue.cpp
+    test_lantern_gate.cpp
     test_kv_store.cpp
     test_atomic_file.cpp
     test_download_retry.cpp
@@ -92,6 +98,7 @@ add_executable(xllama-tests
     test_api_sampling.cpp
     test_http_framing.cpp
     test_api_auth.cpp
+    test_api_host.cpp
     test_api_origin.cpp
     test_api_route.cpp
     test_sse.cpp
@@ -161,6 +168,14 @@ add_executable(xllama-tests
 
 if(XLLAMA_ENABLE_MOE_STREAMING)
     target_sources(xllama-tests PRIVATE test_moe_expert_stream.cpp)
+    # The two arms of the full-checkpoint parity campaign (bench/moe-streaming).
+    foreach(arm resident-reference streamed-capture)
+        add_executable(moe-${arm} "${PROJECT_SOURCE_DIR}/bench/moe-streaming/${arm}.cpp")
+        target_include_directories(moe-${arm} SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/llama.cpp/vendor")
+        target_link_libraries(moe-${arm} PRIVATE xllama llama-common)
+        set_target_properties(moe-${arm} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    endforeach()
 endif()
 
 if(XLLAMA_BUILD_PROBES)
@@ -218,10 +233,11 @@ target_compile_definitions(xllama-tests-store-sku PRIVATE
 target_compile_options(xllama-tests-store-sku PRIVATE ${XLLAMA_WARNING_FLAGS})
 add_test(NAME xllama-tests-store-sku COMMAND xllama-tests-store-sku)
 
-# Inject scripted llama_decode results only into this Linux executable.
+# Inject scripted llama_process results only into this Linux executable.
 add_executable(test-decode-faults test_main.cpp test_decode_faults.cpp)
 target_link_libraries(test-decode-faults PRIVATE xllama doctest::doctest)
-foreach(symbol llama_decode llama_sampler_sample llama_vocab_is_eog llama_token_to_piece
+foreach(symbol llama_process llama_batch_ext_init llama_batch_ext_free llama_batch_ext_add_token
+               llama_batch_ext_set_pos llama_batch_ext_set_output_logits llama_sampler_sample llama_vocab_is_eog llama_token_to_piece
                llama_n_batch llama_get_memory llama_memory_seq_pos_max llama_memory_seq_rm
                llama_synchronize llama_memory_clear llama_set_abort_callback)
     target_link_options(test-decode-faults PRIVATE "LINKER:--wrap=${symbol}")
