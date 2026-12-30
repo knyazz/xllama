@@ -137,6 +137,8 @@ class LlamaSession final : public Session {
     // Overrides point into the stream until the model and context are freed.
     std::unique_ptr<MoeExpertStream> m_stream;
     #endif
+    // A tensor override can use D3D12 without placing a whole layer there.
+    std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
     float m_lora_scale = 1.0f;
@@ -269,7 +271,7 @@ class LlamaSession final : public Session {
     // Weights placed on the d3d12 backend are unreachable once it has switched
     // itself off; a CPU-only session is unaffected.
     bool usable() const override {
-        return !(m_gpu_layers > 0 && ggml_d3d12_disabled());
+        return !((m_gpu_layers > 0 || m_projection) && ggml_d3d12_disabled());
     }
 
     int gpu_layers() const override {
@@ -284,7 +286,7 @@ class LlamaSession final : public Session {
     // points (#170b needs a context before the first turn). Returns false and
     // sets *err on failure; m_ctx stays null.
     bool ensure_ctx(std::string* err, bool for_embedding = false) {
-        if (m_gpu_layers > 0 && !ggml_d3d12_register()) {
+        if ((m_gpu_layers > 0 || m_projection) && !ggml_d3d12_register()) {
             if (err)
                 *err = "D3D12 backend disabled after a failed submission; load the model "
                        "again to run it on the CPU (the session hub does on the next request)";
@@ -297,6 +299,10 @@ class LlamaSession final : public Session {
             llama_context_params cparams =
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
+            if (m_projection) {
+                cparams.offload_kqv = false;
+                cparams.op_offload = false;
+            }
             if (model_is_gemma4_e2b_q40(m_model_path))
                 cparams.swa_full = false;
             if (m_gpu_layers > 0 && !for_embedding && !m_rerank)
@@ -369,6 +375,17 @@ class LlamaSession final : public Session {
                     *err = "failed to create context";
                 log_output("[xllama] session: failed to create context\n");
                 return false;
+            }
+            if (m_projection) {
+                m_d3d12_weight_bytes = gguf_d3d12_weight_bytes(m_ctx.get());
+                log_output("[xllama] inkling live blk.0.attn_k.weight D3D12 bytes=" +
+                           std::to_string(m_d3d12_weight_bytes) + "\n");
+                if (!m_d3d12_weight_bytes) {
+                    m_ctx.reset();
+                    if (err)
+                        *err = "Inkling K projection was not placed on D3D12";
+                    return false;
+                }
             }
             if (m_gpu_layers > 0) {
                 m_d3d12_weight_bytes = gguf_d3d12_weight_bytes(m_ctx.get());
@@ -810,7 +827,7 @@ class LlamaSession final : public Session {
         // Same bracket as run_inference_llama (llama_gpu.h). Backend work since
         // the previous turn (the load, a KV snapshot, an embedding) is dropped
         // here instead of being counted as this turn's prefill.
-        D3d12PhaseMeter d3d12_meter(m_gpu_layers);
+        D3d12PhaseMeter d3d12_meter(m_projection ? 1 : m_gpu_layers);
         struct GdnRows {
             bool active;
             explicit GdnRows(bool enabled) : active(enabled) {
@@ -1920,7 +1937,22 @@ std::optional<LlamaLoadPlan> plan_llama_load(const SessionParams& sp, std::strin
     return plan;
 }
 
-// Conservative charges for the one verified GGUF and fixed context only.
+static auto inkling_projection_metadata(const std::string& path, int64_t& id) {
+    constexpr int width = 2304, height = 1024;
+    constexpr auto name = "blk.0.attn_k.weight";
+    std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
+        gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
+    if (!meta)
+        throw std::runtime_error("GGUF metadata");
+    id = gguf_find_tensor(meta.get(), name);
+    if (id < 0 || gguf_get_tensor_type(meta.get(), id) != GGML_TYPE_Q8_0 ||
+        gguf_get_tensor_ne(meta.get(), id)[0] != width ||
+        gguf_get_tensor_ne(meta.get(), id)[1] != height ||
+        gguf_get_tensor_size(meta.get(), id) != ggml_row_size(GGML_TYPE_Q8_0, width) * height)
+        throw std::runtime_error("projection layout");
+    return meta;
+}
+
 // Isolated replay. No graph, weight or output is shared with the live session.
 static void inkling_projection_probe(const std::string& path) {
     using Clock = std::chrono::steady_clock;
@@ -1928,17 +1960,8 @@ static void inkling_projection_probe(const std::string& path) {
         return std::chrono::duration<double, std::micro>(Clock::now() - start).count();
     };
     constexpr int width = 2304, height = 1024;
-    constexpr auto name = "blk.0.attn_k.weight";
-    std::unique_ptr<gguf_context, decltype(&gguf_free)> meta(
-        gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
-    if (!meta)
-        throw std::runtime_error("GGUF metadata");
-    const auto id = gguf_find_tensor(meta.get(), name);
-    if (id < 0 || gguf_get_tensor_type(meta.get(), id) != GGML_TYPE_Q8_0 ||
-        gguf_get_tensor_ne(meta.get(), id)[0] != width ||
-        gguf_get_tensor_ne(meta.get(), id)[1] != height ||
-        gguf_get_tensor_size(meta.get(), id) != ggml_row_size(GGML_TYPE_Q8_0, width) * height)
-        throw std::runtime_error("projection layout");
+    int64_t id;
+    auto meta = inkling_projection_metadata(path, id);
     std::vector<char> data(gguf_get_tensor_size(meta.get(), id));
     std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     file.seekg(gguf_get_data_offset(meta.get()) + gguf_get_tensor_offset(meta.get(), id));
@@ -1970,7 +1993,7 @@ static void inkling_projection_probe(const std::string& path) {
             if (!wc || !ac)
                 throw std::runtime_error("graph metadata");
             auto* w = ggml_new_tensor_2d(wc.get(), GGML_TYPE_Q8_0, width, height);
-            ggml_set_name(w, name);
+            ggml_set_name(w, "blk.0.attn_k.weight");
             auto* host = ggml_backend_get_default_buffer_type(b);
             auto* wt = gpu ? ggml_d3d12_weights_buft() : host;
             if (!wt || !host)
@@ -2033,10 +2056,16 @@ static size_t inkling_cache_size(int ctx) {
         return 2048;
     return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
 }
-static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx) {
+static bool inkling_live_k() {
+    return read_local_int("inkling-live-k.txt", 0) == 1;
+}
+
+// Charge the shared compute arena against both UMA budgets for the live probe.
+static SessionMemory inkling_memory(size_t inkling_cache_mib, int ctx, bool live) {
+    const size_t device = live ? 128 + 3 : 0;
     if (ctx == 4096)
-        return {1200 + inkling_cache_mib, 800, 128 + 192, 0};
-    return {1200 + inkling_cache_mib, 400, 128 + 192, 0};
+        return {1200 + inkling_cache_mib, 800, 128 + 192, device};
+    return {1200 + inkling_cache_mib, 400, 128 + 192, device};
 }
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
     const std::optional<LlamaLoadPlan> plan = plan_llama_load(sp, err);
@@ -2044,7 +2073,7 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
         return std::nullopt;
     install_llama_log();
     if (inkling_file(plan->path))
-        return inkling_memory(inkling_cache_size(plan->n_ctx), plan->n_ctx);
+        return inkling_memory(inkling_cache_size(plan->n_ctx), plan->n_ctx, inkling_live_k());
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -2062,6 +2091,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const int n_threads = plan->n_threads;
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
+    const bool live_k = streamed && inkling_live_k();
     const size_t inkling_cache_mib = streamed ? inkling_cache_size(n_ctx) : 0;
     if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
                      (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
@@ -2086,9 +2116,10 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     // context this session will create, against the app's memory limit and
     // the GPU budget.
     {
-        auto need = streamed
-                        ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib, n_ctx))
-                        : estimate_session_memory(abs_path, mparams, chat_cparams);
+        auto need =
+            streamed
+                ? std::optional<SessionMemory>(inkling_memory(inkling_cache_mib, n_ctx, live_k))
+                : estimate_session_memory(abs_path, mparams, chat_cparams);
         if (resident_requested) {
             const auto v = admit_resident_flash_kv(need, n_ctx, working_set_mb(),
                                                    app_memory_limit_mb(), gpu_mem_info(), 0);
@@ -2130,6 +2161,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     }
     #ifdef XLLAMA_MOE_STREAMING
     std::unique_ptr<MoeExpertStream> stream;
+    std::unique_ptr<llama_model_tensor_buft_override[]> projection;
     if (streamed) {
         try {
             if (std::filesystem::file_size(abs_path) != 7764293056ull)
@@ -2155,6 +2187,27 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             mparams.use_extra_bufts = false;
             mparams.load_mode = LLAMA_LOAD_MODE_NONE;
             mparams.tensor_buft_overrides = stream->tensor_overrides();
+            if (live_k) {
+                int64_t id;
+                inkling_projection_metadata(abs_path, id);
+                auto* weights = ggml_d3d12_weights_buft();
+                if (!weights)
+                    throw std::runtime_error("Inkling live K requires D3D12");
+                static ggml_backend_dev_t devices[] = {ggml_backend_dev_by_name("D3D12"), nullptr};
+                if (!devices[0])
+                    throw std::runtime_error("Inkling D3D12 device unavailable");
+                // Retain every SSD override and its sentinel for the model lifetime.
+                const auto* experts = stream->tensor_overrides();
+                size_t count = 0;
+                while (experts[count].pattern)
+                    ++count;
+                projection = std::make_unique<llama_model_tensor_buft_override[]>(count + 2);
+                projection[0] = {"^blk\\.0\\.attn_k\\.weight$", weights};
+                std::copy_n(experts, count + 1, projection.get() + 1);
+                mparams.tensor_buft_overrides = projection.get();
+                mparams.devices = devices;
+                mparams.no_host = true;
+            }
         } catch (const std::exception& e) {
             if (err)
                 *err = e.what();
@@ -2204,6 +2257,7 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             return nullptr;
         }
         session->m_stream = std::move(stream);
+        session->m_projection = std::move(projection);
     }
     #endif
     return session;
