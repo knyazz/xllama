@@ -5,6 +5,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## Xbox-dev history
+
+These are development builds of [knyazz/xllama](https://github.com/knyazz/xllama/tree/xbox-dev) for Xbox Series S in Developer Mode. The build numbers identify experiments. The semantic versions below track [upstream releases](https://github.com/gianlucamazza/xllama/releases).
+
+### Integration with upstream 1.17.0
+
+- Merged the upstream LAN host checks, GGUF batch API migration and expert-stream error handling. The llama.cpp pin remains `8642541`.
+- Added `POST /api/ui/input` to fill an empty TV chat draft. The user confirms it on the console. Busy or nonempty prompts reject the request.
+- Verified the Linux build with MoE streaming, shader headers and UWP source lists. Windows packaging and Xbox regression tests are pending for the merged branch.
+
+### 4080 candidate
+
+- Added an opt-in CPU versus D3D12 probe for an Inkling key projection. It measures upload and execution costs and compares outputs. Normal Inkling chat still uses CPU expert streaming.
+- Adjusted the Inkling snapshot allowance and enlarged the expert cache for the experimental 4K profile. Console performance remains unverified.
+
+### 4072–4079 · Long prompts and follow-up questions
+
+- Extended Dory to 16K and tested 24K and 32K. Split long attention work into smaller GPU passes to limit temporary allocations. Saved recurrent checkpoints can shorten repeated prompts after edits.
+- Extended Inkling prefix reuse and tested a 4K profile. A repeated question can restore the unchanged prefix. The first request still has to process it.
+- Compared Gemma attention variants at 32K. Kept the existing default because the alternative still missed a middle record. [4079](https://github.com/knyazz/xllama/commit/eaef5676f41b88c60c3e477e7f455a77252d8a15) is the last Series S reference before the merge.
+
+### 4044–4071 · Inkling and Dory
+
+- Added Inkling 2 loop support, streamed expert weights from SSD, prefetched selected slices and bounded the cache. Fixed message boundaries and JSON key sorting in tool templates.
+- Brought Dory 2 GPU sessions to TV chat and the LAN API. Tuned prompt batching, recurrent state updates and quantized matrix operations. Added a GPU attention path with a CPU comparison.
+
+### 4025–4043 · Gemma and the controller
+
+- Added Gemma 4 E2B Q4_0 chat with sliding-window cache checks, numbered lookup and automatic reasoning for Russian and Python prompts. Extended context selection to 32K with a first-response latency warning.
+- Tested eight-column GPU prompt processing, skipped fully masked attention tiles and reused query data. Fixed controller navigation that skipped the second row of the Cyrillic keyboard.
+
+### Through 4024 · Qwen3 and Russian input
+
+- Grouped CPU attention work and introduced GPU prompt processing for Qwen3. Added four reply modes with separate context and reasoning limits.
+- Added a **РУ** keyboard for typing Cyrillic with the controller while keeping the console language unchanged.
+
+---
+
 ## [Unreleased]
 
 Entries for the next release are in [`changelog.d/`](changelog.d/README.md), one file per change.

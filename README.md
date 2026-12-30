@@ -1,6 +1,31 @@
-# xllama
+# xllama · Xbox Series S home AI server
 
-xllama is a free, MIT-licensed open-source project for running local language models on Xbox Series X|S. It comes in two editions: a reduced edition on the [Microsoft Store for Xbox](https://apps.microsoft.com/detail/9MVMXZJ6QTKP), and a Developer Mode app you sideload from this repository ([editions.md](docs/editions.md) has the split). The Developer Mode edition includes chat, an OpenAI-compatible API on your local network, and image generation. Inference runs on the console. Once a model is on the console, the app only goes online to download a model you don't have yet. No model ships in the app: LFM2.5-350M is recommended, and the first model you choose needs an internet connection to download.
+This is the **`xbox-dev` fork** of [Gianluca Mazza's xllama](https://github.com/gianlucamazza/xllama). The goal is to use an Xbox Series S as a local assistant for a household without buying a dedicated GPU workstation. The console runs the model. You can chat on the TV with a controller or send a question from a laptop over your home network.
+
+For example, a developer can give an OpenCode client a small Python function and ask for a regression test. The client sends the selected code to the console through the [OpenAI-compatible LAN API](docs/api-endpoint.md). The client controls file access, applies edits and runs tests on the laptop. The Xbox only generates responses and tool proposals. One model is loaded at a time.
+
+## What this fork adds
+
+| Model                                                                           | What we tried on Series S                                                                                                                         | What to watch for                                                                                      |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| [Gemma 4 E2B](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF) `Q4_0`       | Russian chat, numbered record lookup and automatic reasoning. GPU kernels process several prompt tokens together and skip masked attention tiles. | Start with 16K. At 32K the model sometimes missed a fact in the middle of the prompt.                  |
+| [Dory 2.0 4B](https://huggingface.co/ai-laboratories/Dory2.0-4B-GGUF) `Q4_K_M`  | Code edits and tests. GPU attention and saved recurrent state let follow-up questions reuse part of an earlier prompt.                            | Use 16K for routine work. At 24K and 32K, ask for individual facts and verify them against the source. |
+| [Inkling 2 Mini](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) `UD-IQ1_S` | Documentation and assisted code review. The CPU loads selected experts from SSD into a bounded cache and reuses a saved prompt prefix.            | Start with 2K. The experimental 4K profile can take several minutes to process a new prompt.           |
+
+For Russian input, select **РУ** to type with the controller without changing the console language. A computer can also [fill an empty TV prompt](docs/api-endpoint.md#console-chat-draft-post-apiuiinput) over LAN. Review the draft on the TV and press **Run** to send it.
+
+**Validation status.** [Build 4079](https://github.com/knyazz/xllama/commit/eaef5676f41b88c60c3e477e7f455a77252d8a15) is the Series S reference for these experiments. The OpenCode trials used selected tasks and client-side checks. The [4080 candidate and upstream merge](CHANGELOG.md#xbox-dev-history) passed host checks and still need a Windows package and console validation. The catalogue charts below describe upstream models.
+
+## Try the fork
+
+1. Enable Developer Mode and Device Portal using the [setup steps below](#quick-start).
+2. To build this source, run [build-uwp](https://github.com/knyazz/xllama/actions/workflows/build-uwp.yml) on **`xbox-dev`** in a fork with Actions enabled. Choose the unified **`xllama-appx`** artifact for TV chat. The upstream release downloads below contain the standard app.
+3. Follow the [installation guide](docs/install-release.md) and check **Dev Home → View details → App type → Game**. Back up local data before changing packages. Uninstalling clears the app's local storage.
+4. Start with a catalogue model to check chat. The three experimental profiles above require separately provisioned GGUF files and matching catalogue entries. The package contains no weights. For LAN clients, [enable the API](docs/api-endpoint.md#enabling-and-controlling-it) on a trusted network and check `/v1/models` for the available model IDs.
+
+## Upstream project and releases
+
+xllama is a free, MIT-licensed open-source project for running local language models on Xbox Series X|S. It comes in two editions: a reduced edition on the [Microsoft Store for Xbox](https://apps.microsoft.com/detail/9MVMXZJ6QTKP), and a Developer Mode app you sideload from the upstream releases ([editions.md](docs/editions.md) has the split). The Developer Mode edition includes chat, an OpenAI-compatible API on your local network, and image generation. Inference runs on the console. Once a model is on the console, the app only goes online to download a model you don't have yet. No model ships in the app: LFM2.5-350M is recommended, and the first model you choose needs an internet connection to download.
 
 [![build-uwp](https://github.com/gianlucamazza/xllama/actions/workflows/build-uwp.yml/badge.svg)](https://github.com/gianlucamazza/xllama/actions/workflows/build-uwp.yml)
 [![build-linux](https://github.com/gianlucamazza/xllama/actions/workflows/build-linux.yml/badge.svg)](https://github.com/gianlucamazza/xllama/actions/workflows/build-linux.yml)
@@ -22,8 +47,8 @@ xllama is MIT-licensed, so a studio could reuse its inference code in its own ga
 ## Before you sideload
 
 - **Developer Mode sideload.** You activate Developer Mode with your own Partner Center developer account and accept Microsoft's [Developer Mode terms](https://learn.microsoft.com/en-us/legal/windows/agreements/xbox-one-developer-mode-activation). The reduced edition installs from the Microsoft Store instead; see [editions.md](docs/editions.md).
-- **Sideload only from this repository's [Releases](https://github.com/gianlucamazza/xllama/releases)** and check the SHA-256. The package is signed with a test certificate.
-- **The LAN API is off by default and has no authentication.** Turn it on only on a network you trust.
+- **For the standard app, use the upstream [Releases](https://github.com/gianlucamazza/xllama/releases)** and check the SHA-256. The package is signed with a test certificate.
+- **The LAN API is off by default. Authentication is optional.** Turn it on only on a network you trust.
 - **Models come from third parties,** each under its own licence, and are downloaded separately.
 - Full notes: [docs/before-you-sideload.md](docs/before-you-sideload.md).
 
