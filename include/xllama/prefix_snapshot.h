@@ -209,6 +209,12 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
     return plan;
 }
 
+// A replacement must coexist with the last usable snapshot until serialization succeeds.
+inline bool inkling_snapshot_fits(size_t held, size_t next) {
+    constexpr size_t budget = 192u << 20;
+    return next && next <= budget && held <= budget - next;
+}
+
 // Leave the changing question outside the one streamed-model snapshot.
 // A wide prefill can end its snapshot segment with one half batch.
 inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false) {

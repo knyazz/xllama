@@ -940,6 +940,12 @@ class LlamaSession final : public Session {
                 m_kv_tokens.assign(seq_tokens.begin(),
                                    seq_tokens.begin() + static_cast<std::ptrdiff_t>(at));
                 capture_prefix_snapshot(head);
+                if (head && m_inkling_half_tail && point % 128 != 0 &&
+                    (m_checkpoints.empty() || m_checkpoints.back().n != point)) {
+                    // The SWA cache cannot rewind here. Align future requests instead.
+                    m_inkling_half_tail = false;
+                    log_output("[xllama] Inkling snapshot fallback: step=128 next request\n");
+                }
             }
             captured_head = true;
             {
@@ -950,7 +956,8 @@ class LlamaSession final : public Session {
                 snprintf(cb, sizeof(cb),
                          "[xllama] session: prefix checkpoints captured to %zu of %zu tokens "
                          "(hybrid, %zu held, %zu KiB partial state)\n",
-                         at, seq_n, m_checkpoints.size(), bytes / 1024);
+                         m_checkpoints.empty() ? size_t{0} : m_checkpoints.back().n, seq_n,
+                         m_checkpoints.size(), bytes / 1024);
                 log_output(cb);
             }
             const int n_tail = static_cast<int>(seq_n - at);
@@ -1464,6 +1471,18 @@ class LlamaSession final : public Session {
         PrefixCheckpoint c;
         c.n = n;
         c.head = head;
+        const bool inkling = bounded_prefix() && !dory_prefix();
+        const char* stage = "size";
+        auto rejected = [&](const char* reason, size_t used = 0) {
+            if (!inkling)
+                return;
+            char msg[320];
+            snprintf(msg, sizeof(msg),
+                     "[xllama] Inkling checkpoint rejected n=%zu stage=%s used=%zu limit=%llu "
+                     "reason=%.120s\n",
+                     n, stage, used, (unsigned long long)app_memory_limit_mb(), reason);
+            log_output(msg);
+        };
         try {
             const size_t size = llama_state_seq_get_size_ext(m_ctx.get(), 0, kPartialState);
             if (bounded_prefix()) {
@@ -1476,8 +1495,10 @@ class LlamaSession final : public Session {
                         (unsigned long long)working_set_mb(), m_checkpoints.size());
                     log_output(msg);
                     const auto limit = app_memory_limit_mb();
-                    if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit)
+                    if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit) {
+                        rejected("memory");
                         return;
+                    }
                 }
                 if (m_dory_landmarks) {
                     constexpr size_t budget = 96u << 20;
@@ -1500,8 +1521,15 @@ class LlamaSession final : public Session {
                             return;
                         remaining -= k.blob.size();
                     }
+                } else if (inkling) {
+                    const size_t held =
+                        m_checkpoints.empty() ? 0 : m_checkpoints.back().blob.size();
+                    if (!head || !inkling_snapshot_fits(held, size)) {
+                        rejected("snapshot budget");
+                        return;
+                    }
                 } else {
-                    if (!head || size == 0 || size > ((dory_prefix() ? 96ULL : 192ULL) << 20))
+                    if (!head || size == 0 || size > (96ULL << 20))
                         return;
                     drop_prefix_snapshot();
                 }
@@ -1514,13 +1542,18 @@ class LlamaSession final : public Session {
                 if (!prefix_checkpoint_fits(held, size))
                     return; // over the grid budget: the head is still captured
             }
+            stage = "allocate";
             c.blob.resize(size);
+            stage = "serialize";
             const size_t used =
                 llama_state_seq_get_data_ext(m_ctx.get(), c.blob.data(), size, 0, kPartialState);
-            if (used == 0 || (bounded_prefix() && used != size))
+            if (used == 0 || (bounded_prefix() && used != size)) {
+                rejected("size mismatch", used);
                 return;
+            }
             c.blob.resize(used);
-        } catch (const std::exception&) {
+        } catch (const std::exception& e) {
+            rejected(e.what());
             return;
         }
         if (head) {
@@ -2096,7 +2129,10 @@ static size_t inkling_cache_size(int ctx) {
     // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
     if (ctx == 4096)
         return 2048;
-    return read_local_int("inkling-cache-mib.txt", 0) == 2816 ? 2816 : 2560;
+    const int cache = read_local_int("inkling-cache-mib.txt", 0);
+    if (ctx == 2048 && cache == 2432)
+        return 2432;
+    return cache == 2816 ? 2816 : 2560;
 }
 static int inkling_live_k() {
     const int mode = read_local_int("inkling-live-k.txt", 0);

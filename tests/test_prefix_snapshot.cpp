@@ -329,3 +329,11 @@ TEST_CASE("Inkling wide prefill can end with one half batch before the snapshot"
         CHECK((hybrid == 0 || (n - hybrid >= 12 && n - hybrid < 76)));
     }
 }
+
+TEST_CASE("Inkling charges both snapshots during replacement") {
+    CHECK(inkling_snapshot_fits(56268660, 144000000));
+    CHECK_FALSE(inkling_snapshot_fits(56268660, 161133940));
+    CHECK(inkling_snapshot_fits(0, 192u << 20));
+    CHECK_FALSE(inkling_snapshot_fits(0, 0));
+    CHECK_FALSE(inkling_snapshot_fits(0, size_t(-1)));
+}
