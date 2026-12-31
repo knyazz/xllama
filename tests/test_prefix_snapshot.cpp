@@ -333,6 +333,11 @@ TEST_CASE("Inkling wide prefill can end with one half batch before the snapshot"
 TEST_CASE("Inkling charges both snapshots during replacement") {
     CHECK(inkling_snapshot_fits(56268660, 144000000));
     CHECK_FALSE(inkling_snapshot_fits(56268660, 161133940));
+    CHECK(inkling_slot_fits(0, 56268660));
+    CHECK(inkling_slot_fits(kInklingSnapshotBytes, 161133940));
+    CHECK_FALSE(inkling_slot_fits(56268660, 161133940));
+    CHECK_FALSE(inkling_slot_fits(kInklingSnapshotBytes, 0));
+    CHECK_FALSE(inkling_slot_fits(0, kInklingSnapshotBytes + 1));
     CHECK(inkling_snapshot_fits(0, 192u << 20));
     CHECK_FALSE(inkling_snapshot_fits(0, 0));
     CHECK_FALSE(inkling_snapshot_fits(0, size_t(-1)));

@@ -209,9 +209,16 @@ inline PrefixSnapshotPlan plan_prefix_snapshot(size_t common, size_t resident_n,
     return plan;
 }
 
-// A replacement must coexist with the last usable snapshot until serialization succeeds.
+constexpr size_t kInklingSnapshotBytes = 192u << 20;
+
+// A single reserved slot can be overwritten after preflight. Otherwise the
+// replacement must coexist with the old snapshot until serialization succeeds.
+inline bool inkling_slot_fits(size_t capacity, size_t next) {
+    return next && next <= kInklingSnapshotBytes && (!capacity || next <= capacity);
+}
+
 inline bool inkling_snapshot_fits(size_t held, size_t next) {
-    constexpr size_t budget = 192u << 20;
+    constexpr size_t budget = kInklingSnapshotBytes;
     return next && next <= budget && held <= budget - next;
 }
 

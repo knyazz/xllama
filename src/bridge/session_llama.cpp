@@ -141,6 +141,7 @@ class LlamaSession final : public Session {
     std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
     int m_live_projections = 0;
     bool m_inkling_half_tail = false;
+    bool m_inkling_slot = false;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
     float m_lora_scale = 1.0f;
@@ -1459,7 +1460,8 @@ class LlamaSession final : public Session {
     // conversation holds one head, and a model whose state is too large for
     // the grid keeps the head as it did before #601. A grid checkpoint is
     // taken only while the grid fits kPrefixCheckpointGridBytes. A capture that
-    // fails leaves the others: they are still valid prefixes.
+    // fails leaves other checkpoints intact. A single-slot overwrite
+    // invalidates its old head before serialization can modify the bytes.
     void capture_prefix_snapshot(bool head) {
         if (!m_needs_prefix_snapshot || !m_ctx || m_kv_tokens.empty()) {
             drop_prefix_snapshot();
@@ -1495,7 +1497,14 @@ class LlamaSession final : public Session {
                         (unsigned long long)working_set_mb(), m_checkpoints.size());
                     log_output(msg);
                     const auto limit = app_memory_limit_mb();
-                    if (limit && working_set_mb() + ((size + 1048575) >> 20) + 128 > limit) {
+                    size_t extra = size;
+                    if (inkling && m_inkling_slot) {
+                        // Only newly touched bytes can grow the resident slot.
+                        const size_t held =
+                            m_checkpoints.empty() ? 0 : m_checkpoints.back().blob.size();
+                        extra = held ? (size > held ? size - held : 0) : kInklingSnapshotBytes;
+                    }
+                    if (limit && working_set_mb() + ((extra + 1048575) >> 20) + 128 > limit) {
                         rejected("memory");
                         return;
                     }
@@ -1524,7 +1533,10 @@ class LlamaSession final : public Session {
                 } else if (inkling) {
                     const size_t held =
                         m_checkpoints.empty() ? 0 : m_checkpoints.back().blob.size();
-                    if (!head || !inkling_snapshot_fits(held, size)) {
+                    const size_t capacity =
+                        m_checkpoints.empty() ? 0 : m_checkpoints.back().blob.capacity();
+                    if (!head || !(m_inkling_slot ? inkling_slot_fits(capacity, size)
+                                                  : inkling_snapshot_fits(held, size))) {
                         rejected("snapshot budget");
                         return;
                     }
@@ -1543,6 +1555,16 @@ class LlamaSession final : public Session {
                     return; // over the grid budget: the head is still captured
             }
             stage = "allocate";
+            if (inkling && m_inkling_slot) {
+                if (m_checkpoints.empty()) {
+                    c.blob.reserve(kInklingSnapshotBytes);
+                    log_output("[xllama] Inkling snapshot slot reserved\n");
+                } else {
+                    c.blob.swap(m_checkpoints.back().blob);
+                    drop_prefix_snapshot();
+                    log_output("[xllama] Inkling snapshot slot reused\n");
+                }
+            }
             c.blob.resize(size);
             stage = "serialize";
             const size_t used =
@@ -2127,9 +2149,9 @@ static bool inkling_file(const std::string& path) {
 }
 static size_t inkling_cache_size(int ctx) {
     // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
-    if (ctx == 4096)
-        return 2048;
     const int cache = read_local_int("inkling-cache-mib.txt", 0);
+    if (ctx == 4096)
+        return cache == 1920 ? 1920 : 2048;
     if (ctx == 2048 && cache == 2432)
         return 2432;
     return cache == 2816 ? 2816 : 2560;
@@ -2340,6 +2362,9 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
         }
         session->m_inkling_half_tail =
             inkling.ubatch == 128 && read_local_int("inkling-tail.txt", 0) == 1;
+        session->m_inkling_slot = inkling.ubatch == 128 &&
+                                  (inkling_cache_mib == 2432 || inkling_cache_mib == 1920) &&
+                                  read_local_int("inkling-slot.txt", 0) == 1;
         if (session->m_inkling_half_tail)
             log_output("[xllama] inkling snapshot: step=64 ubatch=128\n");
         session->m_stream = std::move(stream);
