@@ -142,6 +142,7 @@ class LlamaSession final : public Session {
     int m_live_projections = 0;
     bool m_inkling_half_tail = false;
     int m_inkling_stride = 64;
+    bool m_inkling_interactive = false;
     bool m_inkling_slot = false;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
@@ -305,7 +306,7 @@ class LlamaSession final : public Session {
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
             if (bounded_prefix() && !dory_prefix() && !m_projection && !for_embedding &&
-                read_local_int("inkling-prompt-threads.txt", 5) == 6) {
+                read_local_int("inkling-prompt-threads.txt", m_inkling_interactive ? 6 : 5) == 6) {
                 cparams.n_threads_batch = 6;
                 log_output("[xllama] inkling prompt: threads=6\n");
             }
@@ -2376,7 +2377,11 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             read_local_int("inkling-slot.txt", defaults) == 1;
         if (session->m_inkling_half_tail) {
             if (session->m_inkling_slot) {
-                const int stride = read_local_int("inkling-stride.txt", 64);
+                session->m_inkling_interactive = inkling_interactive(
+                    sizing.preset, session->m_inkling_slot, session->m_inkling_half_tail,
+                    read_local_int("inkling-interactive.txt", 0));
+                const int stride =
+                    read_local_int("inkling-stride.txt", session->m_inkling_interactive ? 32 : 64);
                 if (stride == 1 || stride == 32)
                     session->m_inkling_stride = stride;
             }

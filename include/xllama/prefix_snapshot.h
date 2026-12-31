@@ -222,6 +222,11 @@ inline bool inkling_snapshot_fits(size_t held, size_t next) {
     return next && next <= budget && held <= budget - next;
 }
 
+// Combine the two prefill trials only for the stock 2K CPU configuration.
+inline bool inkling_interactive(bool preset, bool slot, bool half_tail, int enabled) {
+    return preset && slot && half_tail && enabled == 1;
+}
+
 // Mode 1 keeps cold prefill aligned and refines the grid only after a restore.
 inline bool inkling_fine_tail(int stride, size_t restored) {
     return stride == 32 || (stride == 1 && restored != 0);

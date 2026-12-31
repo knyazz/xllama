@@ -360,3 +360,13 @@ TEST_CASE("Inkling adaptive spacing switches only on a successful restore") {
     CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 0)) == 896);
     CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 896)) == 928);
 }
+
+TEST_CASE("Inkling interactive prefill requires the complete CPU preset and explicit opt-in") {
+    using xllama::inkling_interactive;
+    CHECK(inkling_interactive(true, true, true, 1));
+    CHECK_FALSE(inkling_interactive(true, true, true, 0));
+    CHECK_FALSE(inkling_interactive(true, true, true, 2));
+    CHECK_FALSE(inkling_interactive(false, true, true, 1));
+    CHECK_FALSE(inkling_interactive(true, false, true, 1));
+    CHECK_FALSE(inkling_interactive(true, true, false, 1));
+}
