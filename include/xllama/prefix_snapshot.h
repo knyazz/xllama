@@ -227,18 +227,17 @@ inline bool inkling_interactive(bool preset, bool slot, bool half_tail, int enab
     return preset && slot && half_tail && enabled == 1;
 }
 
-// Mode 1 keeps cold prefill aligned and refines the grid only after a restore.
-inline bool inkling_fine_tail(int stride, size_t restored) {
-    return stride == 32 || (stride == 1 && restored != 0);
-}
-
 // Leave the changing question outside the one streamed-model snapshot.
 // A wide prefill may end with a partial batch.
 inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false,
-                                  bool quarter_tail = false) {
+                                  int stride = 64, size_t restored = 0) {
     if ((ubatch != 64 && ubatch != 128) || tokens <= 12)
         return 0;
-    const size_t step = half_tail && ubatch == 128 ? (quarter_tail ? 32 : 64) : ubatch;
+    size_t step = ubatch;
+    if (half_tail && ubatch == 128) {
+        // Adaptive mode keeps cold prefill aligned and refines only after a restore.
+        step = stride == 16 ? 16 : (stride == 32 || (stride == 1 && restored != 0)) ? 32 : 64;
+    }
     return ((tokens - 12) / step) * step;
 }
 

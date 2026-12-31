@@ -345,20 +345,20 @@ TEST_CASE("Inkling charges both snapshots during replacement") {
 
 TEST_CASE("Inkling optional quarter tail respects question slack and fallback") {
     using xllama::inkling_prefix_head;
-    CHECK(inkling_prefix_head(43, 128, true, true) == 0);
-    CHECK(inkling_prefix_head(44, 128, true, true) == 32);
-    CHECK(inkling_prefix_head(961, 128, true, true) == 928);
-    CHECK(inkling_prefix_head(961, 128, false, true) == 896);
-    CHECK(inkling_prefix_head(961, 64, true, true) == 896);
-    CHECK(inkling_prefix_head(993, 128, true, true) == 960);
+    CHECK(inkling_prefix_head(43, 128, true, 32) == 0);
+    CHECK(inkling_prefix_head(44, 128, true, 32) == 32);
+    CHECK(inkling_prefix_head(961, 128, true, 32) == 928);
+    CHECK(inkling_prefix_head(961, 128, false, 32) == 896);
+    CHECK(inkling_prefix_head(961, 64, true, 32) == 896);
+    CHECK(inkling_prefix_head(993, 128, true, 32) == 960);
 }
 
 TEST_CASE("Inkling adaptive spacing switches only on a successful restore") {
     using namespace xllama;
-    CHECK_FALSE(inkling_fine_tail(64, 896));
-    CHECK(inkling_fine_tail(32, 0));
-    CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 0)) == 896);
-    CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 896)) == 928);
+    CHECK(inkling_prefix_head(961, 128, true, 64, 896) == 896);
+    CHECK(inkling_prefix_head(961, 128, true, 32, 0) == 928);
+    CHECK(inkling_prefix_head(961, 128, true, 1, 0) == 896);
+    CHECK(inkling_prefix_head(961, 128, true, 1, 896) == 928);
 }
 
 TEST_CASE("Inkling interactive prefill requires the complete CPU preset and explicit opt-in") {
@@ -369,4 +369,18 @@ TEST_CASE("Inkling interactive prefill requires the complete CPU preset and expl
     CHECK_FALSE(inkling_interactive(false, true, true, 1));
     CHECK_FALSE(inkling_interactive(true, false, true, 1));
     CHECK_FALSE(inkling_interactive(true, true, false, 1));
+}
+
+TEST_CASE("Inkling 16-token grid preserves question space and ignores unsupported modes") {
+    using xllama::inkling_prefix_head;
+    CHECK(inkling_prefix_head(961, 128, true, 16) == 944);
+    CHECK(inkling_prefix_head(961, 128, true, 17) == 896);
+    CHECK(inkling_prefix_head(961, 128, false, 16) == 896);
+    CHECK(inkling_prefix_head(961, 64, true, 16) == 896);
+    for (size_t n = 12; n <= 2048; ++n) {
+        const auto head = inkling_prefix_head(n, 128, true, 16);
+        REQUIRE(head % 16 == 0);
+        REQUIRE(n - head >= 12);
+        REQUIRE(n - head < 28);
+    }
 }

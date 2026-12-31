@@ -833,9 +833,8 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot) {
-                const size_t head =
-                    inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail,
-                                        inkling_fine_tail(m_inkling_stride, kv_keep));
+                const size_t head = inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail,
+                                                        m_inkling_stride, kv_keep);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -2382,11 +2381,13 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                     read_local_int("inkling-interactive.txt", 0));
                 const int stride =
                     read_local_int("inkling-stride.txt", session->m_inkling_interactive ? 32 : 64);
-                if (stride == 1 || stride == 32)
+                if (stride == 1 || stride == 32 || (sizing.preset && stride == 16))
                     session->m_inkling_stride = stride;
             }
             log_output(session->m_inkling_stride == 1
                            ? "[xllama] inkling snapshot: step=adaptive ubatch=128\n"
+                       : session->m_inkling_stride == 16
+                           ? "[xllama] inkling snapshot: step=16 ubatch=128\n"
                        : session->m_inkling_stride == 32
                            ? "[xllama] inkling snapshot: step=32 ubatch=128\n"
                            : "[xllama] inkling snapshot: step=64 ubatch=128\n");
