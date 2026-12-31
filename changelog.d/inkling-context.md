@@ -1,0 +1,1 @@
+- Allow an experimental CPU-only Inkling 8K catalogue override. Add optional adaptive prefix spacing and a six-thread prompt trial.

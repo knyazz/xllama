@@ -191,3 +191,13 @@ TEST_CASE("Inkling defaults only change for the unsized 2K CPU profile") {
     CHECK_FALSE(inkling_sizing(2048, 0, 2432, 128).preset);
     CHECK_FALSE(inkling_sizing(2048, 0, 2560, 0).preset);
 }
+
+TEST_CASE("Inkling 8K caps the expert cache and pays for the full context") {
+    const auto sizing = xllama::inkling_sizing(8192, 0, 2432, 0);
+    CHECK(sizing.cache_mib == 1024);
+    const auto plan = xllama::inkling_plan(8192, sizing.cache_mib, 0, sizing.requested);
+    CHECK(plan.ubatch == 128);
+    CHECK(plan.memory.host_mb() == 4272);
+    CHECK(xllama::inkling_plan(8192, 1024, 1, 128).ubatch == 64);
+    CHECK(xllama::inkling_plan(8192, 1024, 0, 64).ubatch == 64);
+}

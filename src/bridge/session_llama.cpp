@@ -141,7 +141,7 @@ class LlamaSession final : public Session {
     std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
     int m_live_projections = 0;
     bool m_inkling_half_tail = false;
-    bool m_inkling_quarter_tail = false;
+    int m_inkling_stride = 64;
     bool m_inkling_slot = false;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
@@ -304,6 +304,11 @@ class LlamaSession final : public Session {
             llama_context_params cparams =
                 make_context_params(m_n_ctx, m_n_threads, m_n_batch, m_n_ubatch, m_gpu_layers,
                                     m_kv_q8, m_prompt_lookup, for_embedding, m_rerank);
+            if (bounded_prefix() && !dory_prefix() && !m_projection && !for_embedding &&
+                read_local_int("inkling-prompt-threads.txt", 5) == 6) {
+                cparams.n_threads_batch = 6;
+                log_output("[xllama] inkling prompt: threads=6\n");
+            }
             if (m_projection) {
                 cparams.offload_kqv = false;
                 cparams.op_offload = false;
@@ -828,7 +833,8 @@ class LlamaSession final : public Session {
                 }
             } else if (full_prompt && m_needs_prefix_snapshot) {
                 const size_t head =
-                    inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail, m_inkling_quarter_tail);
+                    inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail,
+                                        inkling_fine_tail(m_inkling_stride, kv_keep));
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -2193,10 +2199,11 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     const size_t inkling_cache_mib = sizing.cache_mib;
     const auto inkling =
         streamed ? inkling_plan(n_ctx, inkling_cache_mib, live_k, sizing.requested) : InklingPlan{};
-    if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
-                     (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
-                     sp.kv_q8 || sp.rerank || !sp.lora_path.empty() || sp.prompt_lookup ||
-                     sp.resident_flash_kv || app_memory_limit_mb() < 5000)) {
+    if (streamed &&
+        (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
+         (n_ctx != 2048 && n_ctx != 4096 && (n_ctx != 8192 || live_k)) || sp.n_batch != 512 ||
+         sp.n_ubatch != 64 || sp.kv_q8 || sp.rerank || !sp.lora_path.empty() || sp.prompt_lookup ||
+         sp.resident_flash_kv || app_memory_limit_mb() < 5000)) {
         if (err)
             *err = "Inkling requires Game mode and the fixed CPU chat profile";
         return nullptr;
@@ -2360,18 +2367,25 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                 *err = e.what();
             return nullptr;
         }
+        const int defaults = sizing.preset || n_ctx == 8192 ? 1 : 0;
         session->m_inkling_half_tail =
-            inkling.ubatch == 128 && read_local_int("inkling-tail.txt", sizing.preset ? 1 : 0) == 1;
-        session->m_inkling_slot = inkling.ubatch == 128 &&
-                                  (inkling_cache_mib == 2432 || inkling_cache_mib == 1920) &&
-                                  read_local_int("inkling-slot.txt", sizing.preset ? 1 : 0) == 1;
-        session->m_inkling_quarter_tail = session->m_inkling_half_tail && session->m_inkling_slot &&
-                                          n_ctx == 2048 &&
-                                          read_local_int("inkling-stride.txt", 64) == 32;
-        if (session->m_inkling_half_tail)
-            log_output(session->m_inkling_quarter_tail
+            inkling.ubatch == 128 && read_local_int("inkling-tail.txt", defaults) == 1;
+        session->m_inkling_slot =
+            inkling.ubatch == 128 &&
+            (inkling_cache_mib == 2432 || inkling_cache_mib == 1920 || n_ctx == 8192) &&
+            read_local_int("inkling-slot.txt", defaults) == 1;
+        if (session->m_inkling_half_tail) {
+            if (session->m_inkling_slot) {
+                const int stride = read_local_int("inkling-stride.txt", 64);
+                if (stride == 1 || stride == 32)
+                    session->m_inkling_stride = stride;
+            }
+            log_output(session->m_inkling_stride == 1
+                           ? "[xllama] inkling snapshot: step=adaptive ubatch=128\n"
+                       : session->m_inkling_stride == 32
                            ? "[xllama] inkling snapshot: step=32 ubatch=128\n"
                            : "[xllama] inkling snapshot: step=64 ubatch=128\n");
+        }
         session->m_stream = std::move(stream);
         session->m_projection = std::move(projection);
         session->m_live_projections = live_k;

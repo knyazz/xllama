@@ -38,6 +38,8 @@ struct InklingSizing {
 inline InklingSizing inkling_sizing(int ctx, int live, int cache, int batch) {
     if (ctx == 2048 && !live && !cache && !batch)
         return {2432, 128, true};
+    if (ctx == 8192)
+        return {1024, batch ? batch : 128, false};
     if (ctx == 4096)
         return {cache == 1920 ? 1920u : 2048u, batch, false};
     if (ctx == 2048 && cache == 2432)
@@ -55,10 +57,15 @@ struct InklingPlan {
 inline InklingPlan inkling_plan(int ctx, std::size_t cache_mib, int live, int requested) {
     const bool wide = requested == 128 && live == 0 &&
                       ((ctx == 2048 && (cache_mib == 2560 || cache_mib == 2432)) ||
-                       (ctx == 4096 && cache_mib == 1920));
+                       (ctx == 4096 && cache_mib == 1920) || (ctx == 8192 && cache_mib == 1024));
     const std::size_t arena = wide ? 256 : 128;
     const std::size_t device = live ? arena + 3 * live : 0;
-    return {wide ? 128 : 64, {1200 + cache_mib, ctx == 4096 ? 800u : 400u, arena + 192, device}};
+    return {wide ? 128 : 64,
+            {1200 + cache_mib,
+             ctx == 8192   ? 1600u
+             : ctx == 4096 ? 800u
+                           : 400u,
+             arena + 192, device}};
 }
 
 // Aggregates the pin's buffer-type breakdown in bytes before rounding each

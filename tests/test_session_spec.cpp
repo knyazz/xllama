@@ -371,5 +371,7 @@ TEST_CASE("Inkling 4K is opt-in and does not reuse a 2K session") {
     CHECK(load(4096).n_ctx == 4096);
     CHECK(load(4096).n_gpu_layers == 0);
     CHECK_FALSE(same_load(load(2048), load(4096)));
-    CHECK(load(8192).n_ctx == 2048);
+    CHECK(load(8192).n_ctx == 8192);
+    CHECK_FALSE(same_load(load(4096), load(8192)));
+    CHECK(load(16384).n_ctx == 2048);
 }

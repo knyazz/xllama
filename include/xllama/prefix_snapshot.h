@@ -222,6 +222,11 @@ inline bool inkling_snapshot_fits(size_t held, size_t next) {
     return next && next <= budget && held <= budget - next;
 }
 
+// Mode 1 keeps cold prefill aligned and refines the grid only after a restore.
+inline bool inkling_fine_tail(int stride, size_t restored) {
+    return stride == 32 || (stride == 1 && restored != 0);
+}
+
 // Leave the changing question outside the one streamed-model snapshot.
 // A wide prefill may end with a partial batch.
 inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false,

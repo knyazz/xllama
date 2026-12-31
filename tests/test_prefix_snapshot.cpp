@@ -352,3 +352,11 @@ TEST_CASE("Inkling optional quarter tail respects question slack and fallback") 
     CHECK(inkling_prefix_head(961, 64, true, true) == 896);
     CHECK(inkling_prefix_head(993, 128, true, true) == 960);
 }
+
+TEST_CASE("Inkling adaptive spacing switches only on a successful restore") {
+    using namespace xllama;
+    CHECK_FALSE(inkling_fine_tail(64, 896));
+    CHECK(inkling_fine_tail(32, 0));
+    CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 0)) == 896);
+    CHECK(inkling_prefix_head(961, 128, true, inkling_fine_tail(1, 896)) == 928);
+}
