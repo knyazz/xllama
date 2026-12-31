@@ -223,8 +223,10 @@ inline bool inkling_snapshot_fits(size_t held, size_t next) {
 }
 
 // Combine the two prefill trials only for the stock 2K CPU configuration.
-inline bool inkling_interactive(bool preset, bool slot, bool half_tail, int enabled) {
-    return preset && slot && half_tail && enabled == 1;
+inline int inkling_interactive_stride(bool preset, bool slot, bool half_tail, int mode) {
+    if (!preset || !slot || !half_tail)
+        return 64;
+    return mode == 2 ? 16 : mode == 1 ? 32 : 64;
 }
 
 // Leave the changing question outside the one streamed-model snapshot.

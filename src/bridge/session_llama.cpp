@@ -2376,11 +2376,11 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             read_local_int("inkling-slot.txt", defaults) == 1;
         if (session->m_inkling_half_tail) {
             if (session->m_inkling_slot) {
-                session->m_inkling_interactive = inkling_interactive(
+                const int default_stride = inkling_interactive_stride(
                     sizing.preset, session->m_inkling_slot, session->m_inkling_half_tail,
                     read_local_int("inkling-interactive.txt", 0));
-                const int stride =
-                    read_local_int("inkling-stride.txt", session->m_inkling_interactive ? 32 : 64);
+                session->m_inkling_interactive = default_stride != 64;
+                const int stride = read_local_int("inkling-stride.txt", default_stride);
                 if (stride == 1 || stride == 32 || (sizing.preset && stride == 16))
                     session->m_inkling_stride = stride;
             }

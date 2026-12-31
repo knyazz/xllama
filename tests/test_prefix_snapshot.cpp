@@ -362,13 +362,16 @@ TEST_CASE("Inkling adaptive spacing switches only on a successful restore") {
 }
 
 TEST_CASE("Inkling interactive prefill requires the complete CPU preset and explicit opt-in") {
-    using xllama::inkling_interactive;
-    CHECK(inkling_interactive(true, true, true, 1));
-    CHECK_FALSE(inkling_interactive(true, true, true, 0));
-    CHECK_FALSE(inkling_interactive(true, true, true, 2));
-    CHECK_FALSE(inkling_interactive(false, true, true, 1));
-    CHECK_FALSE(inkling_interactive(true, false, true, 1));
-    CHECK_FALSE(inkling_interactive(true, true, false, 1));
+    using xllama::inkling_interactive_stride;
+    CHECK(inkling_interactive_stride(true, true, true, 0) == 64);
+    CHECK(inkling_interactive_stride(true, true, true, 1) == 32);
+    CHECK(inkling_interactive_stride(true, true, true, 2) == 16);
+    CHECK(inkling_interactive_stride(true, true, true, 3) == 64);
+    for (int mode : {1, 2}) {
+        CHECK(inkling_interactive_stride(false, true, true, mode) == 64);
+        CHECK(inkling_interactive_stride(true, false, true, mode) == 64);
+        CHECK(inkling_interactive_stride(true, true, false, mode) == 64);
+    }
 }
 
 TEST_CASE("Inkling 16-token grid preserves question space and ignores unsupported modes") {
