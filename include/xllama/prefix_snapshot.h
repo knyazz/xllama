@@ -223,11 +223,12 @@ inline bool inkling_snapshot_fits(size_t held, size_t next) {
 }
 
 // Leave the changing question outside the one streamed-model snapshot.
-// A wide prefill can end its snapshot segment with one half batch.
-inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false) {
+// A wide prefill may end with a partial batch.
+inline size_t inkling_prefix_head(size_t tokens, size_t ubatch, bool half_tail = false,
+                                  bool quarter_tail = false) {
     if ((ubatch != 64 && ubatch != 128) || tokens <= 12)
         return 0;
-    const size_t step = half_tail && ubatch == 128 ? 64 : ubatch;
+    const size_t step = half_tail && ubatch == 128 ? (quarter_tail ? 32 : 64) : ubatch;
     return ((tokens - 12) / step) * step;
 }
 

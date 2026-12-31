@@ -5,6 +5,7 @@
 
 #include "ggml-cpu.h"
 #include "gguf.h"
+#include "moe_lookahead.h"
 #include "xllama/moe_streaming.h"
 
 #include <algorithm>
@@ -142,70 +143,6 @@ class PosixReader final : public MoeExpertReader {
 using FileReader = PosixReader;
 #endif
 
-// One outstanding read for an already routed expert. Only the coordinator
-// sees cache slots. The worker writes to a separate bounded buffer.
-class Lookahead final : public MoeExpertReader {
-    FileReader& file;
-    std::vector<unsigned char> data;
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool quit = false, busy = false;
-    uint64_t offset = 0;
-    size_t length = 0, got = 0;
-    std::thread worker;
-    void run() {
-        std::unique_lock<std::mutex> lock(mutex);
-        for (;;) {
-            cv.wait(lock, [&] { return busy || quit; });
-            if (quit)
-                return;
-            lock.unlock();
-            try {
-                got = file.read(offset, data.data(), length);
-            } catch (...) {
-                got = 0;
-            }
-            lock.lock();
-            busy = false;
-            cv.notify_one();
-        }
-    }
-
-  public:
-    explicit Lookahead(FileReader& f, size_t bytes)
-        : file(f), data(bytes), worker([this] { run(); }) {}
-    ~Lookahead() override {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            quit = true;
-        }
-        cv.notify_one();
-        worker.join();
-    }
-    void start(uint64_t pos, size_t n) {
-        if (n > data.size())
-            return;
-        std::lock_guard<std::mutex> lock(mutex);
-        if (busy || length)
-            return;
-        offset = pos;
-        length = n;
-        busy = true;
-        cv.notify_one();
-    }
-    size_t read(uint64_t pos, unsigned char* dst, size_t n) override {
-        std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return !busy; });
-        const bool match = offset == pos && length == n && got == n;
-        length = 0;
-        lock.unlock();
-        if (!match)
-            return file.read(pos, dst, n);
-        std::memcpy(dst, data.data(), n);
-        return n;
-    }
-};
-
 const char* role_base(MoeRole role) {
     switch (role) {
     case MoeRole::gate_exps:
@@ -244,6 +181,7 @@ struct Routed {
 struct MoeExpertStream::Impl {
     FileReader reader;
     std::unique_ptr<Lookahead> ahead;
+    bool pair_reads = false;
     MoeExpertStreamPlan plan;
     std::vector<Routed> routed;
     std::unordered_map<std::string, size_t> by_name;
@@ -331,7 +269,9 @@ void cb_ahead(void* ctx, const ggml_tensor* t, int64_t current, const int64_t* c
         if (id >= r.descriptor.experts)
             return;
         if (!p.pools[r.pool]->resident(r.index, id)) {
-            p.ahead->start(r.descriptor.offset + id * r.bytes, r.bytes);
+            const bool pair = p.pair_reads && i + 1 < n && id + 1 < r.descriptor.experts &&
+                              counts[i + 1] && !p.pools[r.pool]->resident(r.index, id + 1);
+            p.ahead->start(r.descriptor.offset + id * r.bytes, r.bytes, pair);
             return;
         }
     }
@@ -414,10 +354,12 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
     size_t need = 0;
     MoeExpertReader* source = &impl->reader;
     if (grouped && options.ahead && slot_bytes < options.budget_bytes) {
-        impl->ahead = std::make_unique<Lookahead>(impl->reader, slot_bytes);
+        impl->pair_reads = options.pair_reads && slot_bytes <= options.budget_bytes / 2;
+        need = impl->pair_reads ? 2 * slot_bytes : slot_bytes;
+        impl->ahead = std::make_unique<Lookahead>(impl->reader, need);
         source = impl->ahead.get();
-        need = slot_bytes;
     }
+    const size_t pool_budget = options.budget_bytes - (impl->pair_reads ? need : 0);
     for (auto& item : groups) {
         const size_t size = item.first;
         std::vector<MoeExpertTensor> desc;
@@ -429,10 +371,9 @@ std::unique_ptr<MoeExpertStream> MoeExpertStream::open(const std::string& gguf_p
             desc.push_back(r.descriptor);
             count += r.descriptor.experts;
         }
-        const size_t slots = grouped
-                                 ? static_cast<size_t>(static_cast<double>(options.budget_bytes) *
-                                                       count / impl->plan.routed_bytes)
-                                 : options.slots;
+        const size_t slots = grouped ? static_cast<size_t>(static_cast<double>(pool_budget) *
+                                                           count / impl->plan.routed_bytes)
+                                     : options.slots;
         size_t bytes = MoeExpertCache::required_bytes(desc.size(), slots, size);
         if (options.budget_bytes && bytes > options.budget_bytes - need)
             throw std::runtime_error("the expert cache needs " + std::to_string(need + bytes) +
@@ -491,6 +432,10 @@ void MoeExpertStream::set_stop(const std::atomic_bool* stop) noexcept {
 
 const std::string& MoeExpertStream::error() const noexcept {
     return impl_->error;
+}
+
+uint64_t MoeExpertStream::paired_reads() const noexcept {
+    return impl_->ahead ? impl_->ahead->paired_reads() : 0;
 }
 
 const MoeCacheCounters& MoeExpertStream::counters() const noexcept {

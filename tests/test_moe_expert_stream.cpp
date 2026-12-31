@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../src/bridge/moe_lookahead.h"
 #include "ggml-cpp.h"
 #include "ggml.h"
 #include "gguf.h"
@@ -466,4 +467,41 @@ TEST_CASE("moe expert stream: refusals happen at open, before any allocation") {
         CHECK_THROWS_AS(xllama::MoeExpertStream::open((dir.path / "none.gguf").string(), slots(2)),
                         std::runtime_error);
     }
+}
+
+TEST_CASE("Inkling paired lookahead serves only complete, consecutive experts") {
+    struct Reader final : xllama::MoeExpertReader {
+        int calls = 0;
+        bool partial = false;
+        size_t read(uint64_t pos, unsigned char* dst, size_t bytes) override {
+            ++calls;
+            for (size_t i = 0; i < bytes; ++i)
+                dst[i] = static_cast<unsigned char>(pos + i);
+            return partial && bytes == 8 ? 4 : bytes;
+        }
+    } reader;
+    xllama::Lookahead ahead(reader, 8);
+    unsigned char buf[4]{};
+    auto take = [&](uint64_t pos, int calls) {
+        REQUIRE(ahead.read(pos, buf, 4) == 4);
+        CHECK(reader.calls == calls);
+        for (size_t i = 0; i < 4; ++i)
+            CHECK(buf[i] == pos + i);
+    };
+    ahead.start(8, 4, true);
+    take(8, 1);
+    ahead.start(12, 4, false);
+    take(12, 1);
+    ahead.start(16, 4, true);
+    take(16, 2);
+    take(28, 3);
+    take(20, 4);
+    reader.partial = true;
+    ahead.start(32, 4, true);
+    take(32, 6);
+    take(36, 7);
+    ahead.start(40, 4, false);
+    take(40, 8);
+    take(44, 9);
+    CHECK(ahead.paired_reads() == 1);
 }

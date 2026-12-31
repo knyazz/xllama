@@ -178,3 +178,16 @@ TEST_CASE("Inkling widens only selected CPU profiles and charges the larger aren
         CHECK(gpu.memory.device_mb == static_cast<size_t>(128 + 3 * live));
     }
 }
+
+TEST_CASE("Inkling defaults only change for the unsized 2K CPU profile") {
+    using xllama::inkling_sizing;
+    const auto preset = inkling_sizing(2048, 0, 0, 0);
+    CHECK(preset.preset);
+    CHECK(preset.cache_mib == 2432);
+    CHECK(preset.requested == 128);
+    CHECK(inkling_sizing(2048, 1, 0, 0).cache_mib == 2560);
+    CHECK(inkling_sizing(4096, 0, 0, 0).cache_mib == 2048);
+    CHECK(inkling_sizing(2048, 0, 0, 64).cache_mib == 2560);
+    CHECK_FALSE(inkling_sizing(2048, 0, 2432, 128).preset);
+    CHECK_FALSE(inkling_sizing(2048, 0, 2560, 0).preset);
+}

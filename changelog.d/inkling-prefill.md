@@ -1,0 +1,1 @@
+- Use wider CPU batches and a reusable prefix snapshot for the default Inkling 2K profile. Keep paired expert reads and finer snapshot spacing opt-in.

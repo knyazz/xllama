@@ -28,6 +28,23 @@ struct SessionMemory {
     std::size_t host_mb() const;
 };
 
+// Only select the CPU preset when neither sizing knob was supplied.
+struct InklingSizing {
+    std::size_t cache_mib;
+    int requested;
+    bool preset;
+};
+
+inline InklingSizing inkling_sizing(int ctx, int live, int cache, int batch) {
+    if (ctx == 2048 && !live && !cache && !batch)
+        return {2432, 128, true};
+    if (ctx == 4096)
+        return {cache == 1920 ? 1920u : 2048u, batch, false};
+    if (ctx == 2048 && cache == 2432)
+        return {2432, batch, false};
+    return {cache == 2816 ? 2816u : 2560u, batch, false};
+}
+
 // Keep the physical batch and its admission charge together. Restrict the
 // wider CPU trial to selected cache sizes, without live GPU projections.
 struct InklingPlan {

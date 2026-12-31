@@ -141,6 +141,7 @@ class LlamaSession final : public Session {
     std::unique_ptr<llama_model_tensor_buft_override[]> m_projection;
     int m_live_projections = 0;
     bool m_inkling_half_tail = false;
+    bool m_inkling_quarter_tail = false;
     bool m_inkling_slot = false;
     LlamaModelPtr m_model;
     LlamaAdapterLoraPtr m_adapter; // optional runtime LoRA (freed before model)
@@ -826,7 +827,8 @@ class LlamaSession final : public Session {
                         capture_points.push_back(head);
                 }
             } else if (full_prompt && m_needs_prefix_snapshot) {
-                const size_t head = inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail);
+                const size_t head =
+                    inkling_prefix_head(seq_n, ubatch, m_inkling_half_tail, m_inkling_quarter_tail);
                 if (head > kv_keep)
                     capture_points.push_back(head);
             }
@@ -867,6 +869,7 @@ class LlamaSession final : public Session {
     #ifdef XLLAMA_MOE_STREAMING
         profile_experts = m_stream && read_local_int("inkling-clock.txt", 0) == 1;
         MoeCacheCounters baseline{};
+        uint64_t pairs = profile_experts ? m_stream->paired_reads() : 0;
         if (profile_experts)
             baseline = m_stream->counters();
         auto report_experts = [&](const char* phase) {
@@ -876,12 +879,14 @@ class LlamaSession final : public Session {
             char msg[256];
             snprintf(msg, sizeof(msg),
                      "[xllama] expert-cache phase=%s requests=%llu hits=%llu evictions=%llu "
-                     "bytes=%llu read_us=%llu\n",
+                     "bytes=%llu read_us=%llu pairs=%llu\n",
                      phase, (unsigned long long)(now.requests - baseline.requests),
                      (unsigned long long)(now.hits - baseline.hits),
                      (unsigned long long)(now.evictions - baseline.evictions),
                      (unsigned long long)(now.logical_read_bytes - baseline.logical_read_bytes),
-                     (unsigned long long)((now.read_ns - baseline.read_ns) / 1000));
+                     (unsigned long long)((now.read_ns - baseline.read_ns) / 1000),
+                     (unsigned long long)(m_stream->paired_reads() - pairs));
+            pairs = m_stream->paired_reads();
             log_output(msg);
             baseline = now;
         };
@@ -2147,22 +2152,13 @@ static void inkling_projection_probe(const std::string& path) {
 static bool inkling_file(const std::string& path) {
     return std::filesystem::path(path).filename() == "Inkling-2-Mini-UD-IQ1_S.gguf";
 }
-static size_t inkling_cache_size(int ctx) {
-    // Reserve another 400 MiB for KV and leave headroom for prefix snapshots.
-    const int cache = read_local_int("inkling-cache-mib.txt", 0);
-    if (ctx == 4096)
-        return cache == 1920 ? 1920 : 2048;
-    if (ctx == 2048 && cache == 2432)
-        return 2432;
-    return cache == 2816 ? 2816 : 2560;
+static InklingSizing local_inkling_sizing(int ctx, int live) {
+    return inkling_sizing(ctx, live, read_local_int("inkling-cache-mib.txt", 0),
+                          read_local_int("inkling-ubatch.txt", 0));
 }
 static int inkling_live_k() {
     const int mode = read_local_int("inkling-live-k.txt", 0);
     return mode == 1 || mode == 2 ? mode : 0;
-}
-
-static InklingPlan local_inkling_plan(int ctx, size_t cache_mib, int live) {
-    return inkling_plan(ctx, cache_mib, live, read_local_int("inkling-ubatch.txt", 64));
 }
 
 std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string* err) {
@@ -2170,9 +2166,11 @@ std::optional<SessionMemory> estimate_llama(const SessionParams& sp, std::string
     if (!plan)
         return std::nullopt;
     install_llama_log();
-    if (inkling_file(plan->path))
-        return local_inkling_plan(plan->n_ctx, inkling_cache_size(plan->n_ctx), inkling_live_k())
-            .memory;
+    if (inkling_file(plan->path)) {
+        const int live = inkling_live_k();
+        const auto sizing = local_inkling_sizing(plan->n_ctx, live);
+        return inkling_plan(plan->n_ctx, sizing.cache_mib, live, sizing.requested).memory;
+    }
     return estimate_session_memory(plan->path, plan->mparams, plan->chat_cparams);
 }
 
@@ -2191,9 +2189,10 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
     int n_ctx = plan->n_ctx;
     const bool streamed = inkling_file(abs_path);
     const int live_k = streamed ? inkling_live_k() : 0;
-    const size_t inkling_cache_mib = streamed ? inkling_cache_size(n_ctx) : 0;
+    const auto sizing = streamed ? local_inkling_sizing(n_ctx, live_k) : InklingSizing{};
+    const size_t inkling_cache_mib = sizing.cache_mib;
     const auto inkling =
-        streamed ? local_inkling_plan(n_ctx, inkling_cache_mib, live_k) : InklingPlan{};
+        streamed ? inkling_plan(n_ctx, inkling_cache_mib, live_k, sizing.requested) : InklingPlan{};
     if (streamed && (sp.model_path != "inkling2-mini-iq1s" || gpu_layers != 0 ||
                      (n_ctx != 2048 && n_ctx != 4096) || sp.n_batch != 512 || sp.n_ubatch != 64 ||
                      sp.kv_q8 || sp.rerank || !sp.lora_path.empty() || sp.prompt_lookup ||
@@ -2278,8 +2277,9 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
                           "[xllama] inkling cache: %zu MiB ubatch=%d\n", inkling_cache_mib,
                           inkling.ubatch);
             log_output(cache_msg);
-            stream = MoeExpertStream::open(abs_path, {0, inkling_cache_mib << 20,
-                                                      read_local_int("inkling-ahead.txt", 0) == 1});
+            stream = MoeExpertStream::open(
+                abs_path, {0, inkling_cache_mib << 20, read_local_int("inkling-ahead.txt", 0) == 1,
+                           sizing.preset && read_local_int("inkling-pair.txt", 0) == 1});
             const auto& p = stream->plan();
             if (p.arch != "inkling2_loop" || p.routed_tensors != 48 ||
                 p.routed_bytes != 6529351680ull)
@@ -2361,12 +2361,17 @@ std::unique_ptr<Session> create_llama(const SessionParams& sp, std::string* err)
             return nullptr;
         }
         session->m_inkling_half_tail =
-            inkling.ubatch == 128 && read_local_int("inkling-tail.txt", 0) == 1;
+            inkling.ubatch == 128 && read_local_int("inkling-tail.txt", sizing.preset ? 1 : 0) == 1;
         session->m_inkling_slot = inkling.ubatch == 128 &&
                                   (inkling_cache_mib == 2432 || inkling_cache_mib == 1920) &&
-                                  read_local_int("inkling-slot.txt", 0) == 1;
+                                  read_local_int("inkling-slot.txt", sizing.preset ? 1 : 0) == 1;
+        session->m_inkling_quarter_tail = session->m_inkling_half_tail && session->m_inkling_slot &&
+                                          n_ctx == 2048 &&
+                                          read_local_int("inkling-stride.txt", 64) == 32;
         if (session->m_inkling_half_tail)
-            log_output("[xllama] inkling snapshot: step=64 ubatch=128\n");
+            log_output(session->m_inkling_quarter_tail
+                           ? "[xllama] inkling snapshot: step=32 ubatch=128\n"
+                           : "[xllama] inkling snapshot: step=64 ubatch=128\n");
         session->m_stream = std::move(stream);
         session->m_projection = std::move(projection);
         session->m_live_projections = live_k;

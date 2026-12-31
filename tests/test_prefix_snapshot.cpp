@@ -342,3 +342,13 @@ TEST_CASE("Inkling charges both snapshots during replacement") {
     CHECK_FALSE(inkling_snapshot_fits(0, 0));
     CHECK_FALSE(inkling_snapshot_fits(0, size_t(-1)));
 }
+
+TEST_CASE("Inkling optional quarter tail respects question slack and fallback") {
+    using xllama::inkling_prefix_head;
+    CHECK(inkling_prefix_head(43, 128, true, true) == 0);
+    CHECK(inkling_prefix_head(44, 128, true, true) == 32);
+    CHECK(inkling_prefix_head(961, 128, true, true) == 928);
+    CHECK(inkling_prefix_head(961, 128, false, true) == 896);
+    CHECK(inkling_prefix_head(961, 64, true, true) == 896);
+    CHECK(inkling_prefix_head(993, 128, true, true) == 960);
+}
